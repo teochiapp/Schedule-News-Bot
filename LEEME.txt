@@ -1,0 +1,76 @@
+BOT DE NOTICIAS -> RESUMEN CON IA LOCAL -> TELEGRAM
+===================================================
+
+Qué hace
+--------
+Cada 10 minutos busca en Google News y Bing News todas las noticias de los temas de
+temas.txt, entra a cada nota, la resume con una IA que corre EN TU PC (Ollama + Gemma 4
+de Google) y te la manda a Telegram con título, medio, fecha, resumen y link.
+No usa ninguna API paga ni claves de IA. No repite noticias, y la IA descarta las que no son
+del tema (por ejemplo "radares de velocidad" o "brigada de bomberos").
+
+
+PASO 1 - Instalar Python y Ollama (una sola vez)
+------------------------------------------------
+1. Python: https://www.python.org/downloads/
+   IMPORTANTE: en la primera pantalla tildá "Add python.exe to PATH".
+2. Ollama: https://ollama.com/download  (instalador para Windows).
+   Queda abierto solo, como un iconito de llama al lado del reloj.
+3. Elegí el modelo según tu PC, en config.env (OLLAMA_MODELO):
+     gemma4:e4b  -> 16 GB de RAM o más (mejor calidad)   <- viene puesto este
+     gemma4:e2b  -> 8 GB de RAM (más liviano)
+   ¿Cuánta RAM tenés? Inicio -> escribí "Acerca de" -> "Memoria RAM instalada".
+4. Doble clic en  instalar.bat  (instala lo de Python y descarga la IA, son varios GB).
+
+
+PASO 2 - Crear el bot de Telegram (2 minutos)
+---------------------------------------------
+1. En Telegram buscá  @BotFather  y escribile  /newbot
+2. Elegí un nombre y un usuario que termine en "bot" (ej: noticias_faa_bot).
+3. Te da un TOKEN (algo como 123456789:AAH...). Pegalo en config.env en TELEGRAM_TOKEN.
+4. Abrí tu bot nuevo en Telegram y mandale cualquier mensaje (ej: "hola").
+   - Si querés recibirlas en un GRUPO: agregá el bot al grupo y escribí algo.
+   - Si querés un CANAL: agregá el bot como administrador del canal y publicá algo.
+5. Abrí una ventana de comandos en esta carpeta (en la barra de direcciones del
+   explorador escribí  cmd  y Enter) y ejecutá:
+        python bot.py --chatid
+   Copiá el número que aparece (puede ser negativo, con el signo menos) en
+   TELEGRAM_CHAT_ID de config.env.
+
+
+PASO 3 - Probar y arrancar
+--------------------------
+    python bot.py --prueba     -> te llega un mensaje de prueba y un resumen de ejemplo
+Después doble clic en  iniciar.bat  y dejá la ventana abierta (se puede minimizar).
+La primera vez manda lo de las últimas 24 horas (hasta 30 noticias), después solo lo nuevo.
+
+Velocidad: con placa de video cada resumen tarda 1-3 segundos; solo con procesador puede
+tardar 10-40 segundos. Si la PC va lenta, cambiá a gemma4:e2b en config.env.
+Mientras el bot corre, la IA ocupa memoria RAM (se libera 20 minutos después de usarla).
+
+
+Para que arranque solo al prender la PC
+---------------------------------------
+Apretá Windows+R, escribí  shell:startup  y Enter. En esa carpeta creá un acceso directo
+a iniciar.bat. (Ollama ya arranca solo con Windows.)
+La PC tiene que estar prendida y con internet para buscar las noticias.
+
+
+Ajustes (config.env)
+--------------------
+INTERVALO_MINUTOS        cada cuánto busca (10)
+ANTIGUEDAD_MAX_HORAS     qué tan viejas pueden ser las noticias (24)
+MAX_NOTICIAS_POR_CICLO   tope de mensajes por vuelta (30)
+FILTRO_IA                si / no  -> descartar notas que no son del tema
+VISTA_PREVIA_LINK        si / no  -> foto de la nota en Telegram
+OLLAMA_MODELO            gemma4:e4b (mejor) o gemma4:e2b (más liviano)
+
+Temas: editá temas.txt (una línea por tema: Etiqueta | búsqueda).
+Si un tema trae mucha basura, hacé la búsqueda más específica con comillas.
+
+Ojo: el apellido correcto del brigadier es CAPPABIANCA (doble p). Están cargadas
+las dos formas para no perder notas.
+
+Archivos que crea el bot:
+  vistos.db   memoria de noticias ya mandadas (si lo borrás, vuelve a mandar las de las últimas 24 h)
+  bot.log     registro de lo que hizo

@@ -1,0 +1,30 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    environment:
+      - OLLAMA_KEEP_ALIVE=20m
+    volumes:
+      - ollama-modelos:/root/.ollama
+
+  bot:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - ollama
+    environment:
+      - TELEGRAM_TOKEN=${TELEGRAM_TOKEN}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID}
+      - OLLAMA_MODELO=${OLLAMA_MODELO:-gemma4:e4b}
+      - INTERVALO_MINUTOS=${INTERVALO_MINUTOS:-10}
+      - ANTIGUEDAD_MAX_HORAS=${ANTIGUEDAD_MAX_HORAS:-24}
+      - MAX_NOTICIAS_POR_CICLO=${MAX_NOTICIAS_POR_CICLO:-30}
+      - OLLAMA_URL=http://ollama:11434
+      - DATA_DIR=/data
+      - TZ=America/Argentina/Buenos_Aires
+    volumes:
+      - bot-datos:/data
+
+volumes:
+  ollama-modelos:
+  bot-datos:

@@ -1,0 +1,22 @@
+# Temas a buscar. Una línea por tema:   Etiqueta | búsqueda
+# - Las comillas buscan la frase exacta.  OR = cualquiera de las opciones.
+# - Podés agregar, borrar o comentar (#) líneas sin tocar el programa.
+
+Ricardo Gabriel Cappabianca      | "Cappabianca" OR "Capabianca" OR "Capobianca"
+Fuerza Aérea Argentina           | "Fuerza Aérea Argentina"
+Fuerza Aérea                     | "Fuerza Aérea"
+Base Aérea                       | "Base Aérea"
+Base Aérea Militar               | "Base Aérea Militar"
+Brigada                          | brigada militar OR "brigada aérea" OR "brigada del ejército"
+Brigada Aérea                    | "Brigada Aérea"
+Brigadier Rodolfo Etchegaray     | "Etchegaray" brigadier
+Brigadier Cappabianca            | brigadier "Cappabianca" OR brigadier "Capabianca" OR "Ricardo Capabianca" OR "Ricardo Cappabianca"
+Brigadier Aníbal Leiva           | "Aníbal Leiva" OR (brigadier Leiva)
+Argentina Aeroespacio            | Argentina aeroespacio OR Argentina aeroespacial
+Radares                          | radar OR radares (aéreo OR militar OR Fuerza Aérea OR defensa OR aeropuerto)
+F-16                             | "F-16" OR "F16"
+C-130 H / J                      | "C-130" OR "C-130H" OR "C-130J" OR "Hércules C-130"
+C-390                            | "C-390" OR "C390"
+KC-390                           | "KC-390" OR "KC390"
+Campaña Antártica                | "Campaña Antártica"
+Marambio                         | Marambio

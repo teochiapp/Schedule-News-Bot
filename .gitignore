@@ -1,0 +1,4 @@
+config.env
+vistos.db
+bot.log
+__pycache__/

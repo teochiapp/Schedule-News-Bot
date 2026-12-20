@@ -1,0 +1,6 @@
+config.env
+vistos.db
+bot.log
+*.bat
+__pycache__
+.git

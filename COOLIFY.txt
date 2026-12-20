@@ -1,0 +1,71 @@
+SUBIR EL BOT A COOLIFY
+======================
+
+Se levantan 2 contenedores con docker-compose.yml:
+  - ollama : la IA local (Gemma 4). No expone puertos a internet.
+  - bot    : busca noticias cada 10 min, resume con ollama y manda a Telegram.
+No necesita dominio ni puertos abiertos.
+
+
+ANTES: ¿Le da la RAM al servidor?
+---------------------------------
+  gemma4:e4b -> ~10 GB de RAM libres (mejor calidad)
+  gemma4:e2b -> ~8 GB de RAM libres
+Si tu servidor tiene menos, avisame y elegimos otro modelo más chico.
+En un servidor sin placa de video cada resumen tarda ~10-40 segundos: está bien para este uso.
+
+
+PASO 1 - Subir los archivos a un repositorio de GitHub (privado)
+----------------------------------------------------------------
+1. En github.com -> New repository -> nombre "bot-noticias" -> Private -> Create.
+2. "uploading an existing file" y arrastrá ESTOS archivos de la carpeta Bot:
+       bot.py
+       temas.txt
+       requirements.txt
+       Dockerfile
+       docker-compose.yml
+       .dockerignore
+       .gitignore
+   NO subas config.env (es para usarlo en la PC; en Coolify los datos van como variables).
+   (Si no ves los archivos que empiezan con punto: en el Explorador, Vista -> Mostrar ->
+   Elementos ocultos.)
+3. Commit changes.
+
+
+PASO 2 - Crear el recurso en Coolify
+------------------------------------
+1. Tu proyecto -> + New -> Private Repository (with GitHub App)
+   (la primera vez Coolify te pide conectar GitHub; dale acceso solo a ese repo).
+2. Elegí el repo "bot-noticias", rama main.
+3. Build Pack: Docker Compose.  Archivo: /docker-compose.yml
+4. Continue. No le pongas dominio a ningún servicio.
+
+
+PASO 3 - Variables de entorno (pestaña "Environment Variables")
+----------------------------------------------------------------
+Coolify las detecta solas del docker-compose. Completá:
+  TELEGRAM_TOKEN      el token de @BotFather
+  TELEGRAM_CHAT_ID    dejalo vacío la primera vez (ver paso 4)
+  OLLAMA_MODELO       gemma4:e4b  (o gemma4:e2b si el server tiene poca RAM)
+Opcionales: INTERVALO_MINUTOS (10), ANTIGUEDAD_MAX_HORAS (24), MAX_NOTICIAS_POR_CICLO (30)
+
+
+PASO 4 - Desplegar y sacar el chat_id
+-------------------------------------
+1. Deploy.
+2. En Telegram mandale cualquier mensaje a tu bot (o agregalo al grupo/canal y escribí algo).
+3. En Coolify abrí los Logs del servicio "bot": aparece una línea
+       chat_id: 123456789   (tu nombre o el del grupo)
+4. Copiá ese número (con el signo menos si lo tiene) en TELEGRAM_CHAT_ID y volvé a hacer Deploy.
+
+La primera vez el bot descarga el modelo de IA (varios GB): en los logs vas a ver
+"Descargando el modelo...". Queda guardado en un volumen, no se vuelve a bajar.
+
+
+Para cambiar los temas
+----------------------
+Editá temas.txt en GitHub (lápiz -> Commit) y en Coolify apretá Redeploy
+(o activá el auto-deploy para que se actualice solo con cada cambio).
+
+La memoria de noticias ya enviadas queda en el volumen "bot-datos", así que redesplegar
+no repite noticias.
