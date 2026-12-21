@@ -8,10 +8,16 @@ temas.txt, entra a cada nota, la resume con una IA que corre EN TU PC (Ollama + 
 de Google) y te la manda a Telegram con título, medio, fecha, resumen y link.
 No usa ninguna API paga ni claves de IA.
 
-Todo gira alrededor del BRIGADIER RICARDO GABRIEL CAPPABIANCA:
-  - Solo manda noticias que lo NOMBRAN (en el título, el extracto o el texto de la nota).
-    Si una nota no tiene su nombre (recetas, pingüinos, otras noticias), se descarta.
-  - La IA además descarta homónimos (otra persona con el mismo apellido).
+Qué noticias manda:
+  - Busca los temas de temas.txt: el Brigadier Ricardo Gabriel Cappabianca (prioridad),
+    los brigadieres Etchegaray y Leiva, Fuerza Aérea, bases y brigadas aéreas, aeroespacio,
+    radares, F-16, C-130, C-390, KC-390, Campaña Antártica y Marambio.
+  - Cada tema tiene sus "palabras obligatorias": la nota tiene que nombrar al menos uno de los
+    temas. Si no nombra ninguno, se descarta.
+  - Después la IA confirma que la nota sea de verdad de Fuerza Aérea / defensa / aviación /
+    aeroespacio / Antártida. Descarta recetas, pingüinos, turismo, radares de tránsito,
+    brigadas de policía o bomberos, homónimos, etc.
+  - Las notas que nombran a Cappabianca llegan con ⭐ y nunca quedan afuera por el tope.
   - No manda dos veces la misma nota del mismo medio (mismo link). Si OTRO medio publica
     la misma noticia, esa sí la manda.
   - Si una nota que ya mandó cambia (le agregan texto nuevo), la vuelve a mandar marcada
@@ -83,7 +89,7 @@ MAX_NOTICIAS_POR_CICLO   tope de mensajes por vuelta (30)
 FILTRO_IA                si / no  -> descartar notas que no son del tema
 VISTA_PREVIA_LINK        si / no  -> foto de la nota en Telegram
 OLLAMA_MODELO            gemma4:e4b (mejor) o gemma4:e2b (más liviano)
-NOMBRES                  nombres que TIENE que tener la nota (Cappabianca, Capabianca, Capobianca)
+NOMBRES                  nombres que marcan una nota con ⭐ y le dan prioridad (Cappabianca...)
 HORA_OLVIDO              a qué hora borra la memoria del día (23:59)
 SOLO_NOTICIAS_DEL_DIA    si / no  -> después de olvidar, solo noticias publicadas ese día
 REVISAR_CAMBIOS_MINUTOS  cada cuánto vuelve a abrir una nota enviada para ver si cambió (30)
@@ -93,7 +99,7 @@ AVISO_SILENCIOSO         si / no  -> ese aviso llega sin sonido
 REINTENTOS_NOTA          revisiones que reintenta una nota cuya página no carga (3)
 ESPERA_OLLAMA_SEGUNDOS   cuánto espera a que Ollama abra si estaba cerrado (180)
 
-Temas: editá temas.txt (una línea por tema: Etiqueta | búsqueda).
+Temas: editá temas.txt (una línea por búsqueda: Etiqueta | búsqueda | palabras obligatorias).
 Si un tema trae mucha basura, hacé la búsqueda más específica con comillas.
 
 Ojo: el apellido correcto del brigadier es CAPPABIANCA (doble p). Están cargadas

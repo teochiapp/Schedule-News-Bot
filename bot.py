@@ -73,8 +73,8 @@ def cargar_config():
         "MAX_NOTICIAS_POR_CICLO": "30",
         "FILTRO_IA": "si",
         "VISTA_PREVIA_LINK": "si",
-        # Solo se manda una noticia si nombra a alguno de estos (sin importar mayúsculas/acentos)
-        "NOMBRES": "Cappabianca, Capabianca, Capobianca",
+        # Si una nota nombra a alguno de estos, se marca con ⭐ y tiene prioridad
+        "NOMBRES": "Cappabianca, Capabianca, Capobianca, Capiabianca",
         # A esta hora (Argentina) el bot olvida todo lo que mandó y arranca un día nuevo
         "HORA_OLVIDO": "23:59",
         # si = después de olvidar, solo considera noticias publicadas desde esa hora
@@ -111,18 +111,26 @@ def si(valor):
     return str(valor).strip().lower() in ("si", "sí", "s", "true", "1", "yes", "y")
 
 
-def cargar_temas():
+def cargar_temas(cfg=None):
+    """Lee temas.txt. Cada línea: Etiqueta | búsqueda | palabras obligatorias."""
+    nombres = patron_nombres(cfg) if cfg else None
     temas = []
     with open(os.path.join(BASE, "temas.txt"), encoding="utf-8-sig") as f:
         for linea in f:
             linea = linea.strip()
             if not linea or linea.startswith("#"):
                 continue
-            if "|" in linea:
-                etiqueta, consulta = [p.strip() for p in linea.split("|", 1)]
+            partes = [p.strip() for p in linea.split("|")]
+            etiqueta = partes[0]
+            consulta = partes[1] if len(partes) > 1 and partes[1] else etiqueta
+            if len(partes) > 2 and partes[2]:
+                palabras = [p for p in partes[2].split(",") if p.strip()]
             else:
-                etiqueta = consulta = linea
-            temas.append((etiqueta, consulta))
+                palabras = re.findall(r'"([^"]+)"', consulta) or [etiqueta]
+            patron = patron_de(palabras)
+            prioridad = bool(nombres and any(nombres.search(normalizar(p)) for p in palabras))
+            temas.append({"etiqueta": etiqueta, "consulta": consulta, "patron": patron,
+                          "prioridad": prioridad})
     return temas
 
 
@@ -175,11 +183,15 @@ def normalizar(t):
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", t)).strip()
 
 
-def patron_nombres(cfg):
-    nombres = [normalizar(x) for x in cfg["NOMBRES"].split(",") if normalizar(x)]
-    if not nombres:
+def patron_de(palabras):
+    palabras = [normalizar(x) for x in palabras if normalizar(x)]
+    if not palabras:
         return None
-    return re.compile(r"\b(" + "|".join(re.escape(n) for n in nombres) + r")\b")
+    return re.compile(r"\b(" + "|".join(re.escape(p) for p in palabras) + r")\b")
+
+
+def patron_nombres(cfg):
+    return patron_de(cfg["NOMBRES"].split(","))
 
 
 def menciona(patron, *textos):
@@ -410,38 +422,43 @@ def obtener_nota(link):
 
 
 # ----------------------------------------------------------------- IA local (Ollama)
-SISTEMA = """Sos un editor de noticias argentino que sigue todo lo que se publica sobre el
-Brigadier Ricardo Gabriel Cappabianca (Fuerza Aérea Argentina). En los medios su apellido
-también aparece mal escrito como "Capabianca" o "Capobianca".
+SISTEMA = """Sos un editor de noticias argentino especializado en la Fuerza Aérea Argentina,
+defensa, aviación, aeroespacio y la Antártida. Seguís especialmente al Brigadier Ricardo
+Gabriel Cappabianca (en los medios también aparece como Capabianca, Capobianca o Capiabianca).
 Respondé SOLO con JSON válido con esta forma: {"relevante": true/false, "resumen": "..."}
 
 RESUMEN (tiene que ser un resumen completo y bien hecho, no una línea suelta):
 - Entre 5 y 7 oraciones, entre 90 y 160 palabras, en español claro y bien redactado.
 - Primera oración: el hecho principal (qué pasó, dónde y cuándo).
-- Después: qué tiene que ver Cappabianca con la noticia (qué hizo, qué dijo, en qué
-  participó, qué cargo ocupa) y quiénes más intervienen.
+- Después: quiénes intervienen y qué hizo o dijo cada uno. Si la nota nombra a Cappabianca,
+  contá siempre qué tiene que ver él (qué hizo, qué dijo, en qué participó, qué cargo ocupa).
 - Incluí los datos concretos que haya en el texto: cifras, fechas, cargos, nombres, lugares,
-  unidades, aeronaves. Si hay una frase textual importante de Cappabianca, citala entre comillas.
+  unidades, aeronaves, sistemas. Si hay una frase textual importante, citala entre comillas.
 - Cerrá con el contexto o las consecuencias que mencione la nota.
 - Solo hechos que estén en el texto. No inventes nada ni agregues opinión.
 - No empieces con "La nota" ni "El artículo". No repitas el título tal cual.
 
 RELEVANTE:
-- true SOLO si el texto nombra al Brigadier Ricardo Gabriel Cappabianca (o su apellido con
-  alguna de esas grafías) y se refiere a él.
-- false si no lo nombra, aunque hable de la Fuerza Aérea, defensa, aviones, la Antártida, etc.
-- false si es otra persona con el mismo apellido (un homónimo que no es el brigadier)
-  o si es otra cosa: recetas, animales, deportes, espectáculos, etc."""
+- true si la nota trata de verdad del "Tema buscado" en el contexto de Fuerzas Armadas,
+  defensa, Fuerza Aérea, aviación militar o civil, aeroespacio, radares de vigilancia, control
+  aéreo o meteorológicos, o la Antártida argentina (bases, logística, Campaña Antártica).
+- Si el tema buscado es una persona (Cappabianca, Etchegaray, Leiva), true SOLO si la nota
+  nombra a esa persona y se trata del militar/brigadier, no de un homónimo.
+- false para: recetas y gastronomía, animales y naturaleza (pingüinos, fauna, turismo
+  antártico), radares de tránsito o de velocidad, brigadas de policía, bomberos o salud,
+  deportes, espectáculos, homónimos, o notas que nombran el tema solo de pasada."""
 
 SISTEMA_CAMBIO = """
 ESTA ES UNA ACTUALIZACIÓN: la nota ya se había mandado antes y el texto que recibís son
 SOLO las partes nuevas que se le agregaron. En el resumen contá qué cambió o qué se agregó
 (entre 3 y 5 oraciones), sin repetir lo que ya se sabía."""
 
-SISTEMA_RELEVANCIA = """Decí si este título/extracto se refiere al Brigadier Ricardo Gabriel
-Cappabianca de la Fuerza Aérea Argentina (su apellido también aparece como Capabianca o
-Capobianca). Respondé SOLO con JSON: {"relevante": true/false, "resumen": ""}.
-false si es un homónimo u otra persona o tema."""
+SISTEMA_RELEVANCIA = """Decí si este título/extracto trata de verdad del "Tema buscado" en el
+contexto de Fuerza Aérea, defensa, aviación, aeroespacio, radares de vigilancia/control aéreo o la
+Antártida argentina. Si el tema es una persona (Cappabianca, Etchegaray, Leiva), tiene que ser el
+militar/brigadier y no un homónimo. false para recetas, animales, turismo, radares de tránsito,
+brigadas de policía/bomberos, deportes, espectáculos.
+Respondé SOLO con JSON: {"relevante": true/false, "resumen": ""}."""
 
 
 class Resumidor:
@@ -592,11 +609,12 @@ class Resumidor:
             return mejor
         return None
 
-    def es_el(self, titulo, extracto):
-        """Chequeo rápido de homónimos cuando no hay texto completo. None si no hay IA."""
+    def es_el(self, tema, titulo, extracto):
+        """Chequeo rápido de relevancia cuando no hay texto completo. None si no hay IA."""
         if not self.ok and not self.preparar():
             return None
-        r = self._pedir(SISTEMA_RELEVANCIA, f"Título: {titulo}\nExtracto: {extracto or '-'}",
+        r = self._pedir(SISTEMA_RELEVANCIA,
+                        f"Tema buscado: {tema}\nTítulo: {titulo}\nExtracto: {extracto or '-'}",
                         max_tokens=100)
         return None if r is None else r["relevante"]
 
@@ -637,7 +655,7 @@ class Telegram:
 def armar_mensaje(n, resumen, etiqueta, actualizada=False):
     e = html.escape
     fecha = n["fecha"].astimezone(ARG).strftime("%d/%m/%Y %H:%M")
-    cabeza = "🔄 <b>ACTUALIZADA</b> · " if actualizada else "📰 "
+    cabeza = "🔄 <b>ACTUALIZADA</b> · " if actualizada else ("⭐ " if n.get("destacada") else "📰 ")
     partes = [f"{cabeza}<b>{e(n['titulo'])}</b>",
               f"🗞 {e(n['fuente'] or 'Fuente desconocida')} · 🕒 {fecha}",
               "",
@@ -694,11 +712,22 @@ def ciclo(cfg, mem, ia, tg):
         limite = max(limite, mem.ultimo_olvido().astimezone(timezone.utc))
     tope = int(cfg["MAX_NOTICIAS_POR_CICLO"])
     filtro = si(cfg["FILTRO_IA"])
-    patron = patron_nombres(cfg)
+    nombres = patron_nombres(cfg)
     reintentos = int(cfg["REINTENTOS_NOTA"])
 
+    temas = cargar_temas(cfg)
+    patron_todos = re.compile("|".join(t["patron"].pattern for t in temas if t["patron"]) or "$^")
+
+    def tema_de(*textos):
+        """Primer tema (en el orden de temas.txt) que la nota nombra, o None."""
+        for t in temas:
+            if menciona(t["patron"], *textos):
+                return t
+        return None
+
     candidatos, ya_enviadas, titulos_ciclo = [], {}, set()
-    for etiqueta, consulta in cargar_temas():
+    for tema in temas:
+        etiqueta, consulta = tema["etiqueta"], tema["consulta"]
         encontrados = []
         for nombre, fn in (("Google", lambda: buscar_google(consulta, horas)),
                            ("Bing", lambda: buscar_bing(consulta))):
@@ -715,6 +744,7 @@ def ciclo(cfg, mem, ia, tg):
                 continue
             titulos_ciclo.update((kt, ku))
             n["etiqueta"] = etiqueta
+            n["prioridad"] = tema["prioridad"] or menciona(nombres, n["titulo"], n["extracto"])
             previa = mem.buscar_enviada(n["titulo"], n["fuente"], ku)
             if previa is not None:  # mismo medio, misma nota: solo se revisa si cambió
                 ya_enviadas.setdefault(previa["id"], (n, previa))
@@ -726,7 +756,8 @@ def ciclo(cfg, mem, ia, tg):
         log.info("%-38s %3d resultados, %2d nuevos", etiqueta[:38], len(encontrados), nuevos)
         time.sleep(1)
 
-    candidatos.sort(key=lambda x: x["fecha"])
+    # las que nombran a Cappabianca primero (nunca quedan afuera por el tope), después las más nuevas
+    candidatos.sort(key=lambda x: (x["prioridad"], x["fecha"]))
     if len(candidatos) > tope:
         log.info("Hay %d noticias nuevas; reviso las %d más recientes (el resto queda para el próximo ciclo).",
                  len(candidatos), tope)
@@ -754,10 +785,13 @@ def ciclo(cfg, mem, ia, tg):
             nota = obtener_nota(n["link"])
             texto, estado = nota["texto"], nota["estado"]
 
-            # 1) filtro duro: tiene que nombrar al brigadier en el título, el extracto o la nota
-            if not menciona(patron, n["titulo"], n["extracto"], texto):
+            # 1) filtro duro: tiene que nombrar alguno de los temas (título, extracto o texto)
+            tema = tema_de(n["titulo"], n["extracto"], texto)
+            if tema is not None:
+                n["etiqueta"] = tema["etiqueta"]
+            else:
                 if estado == "ok" or estado == "bloqueada":
-                    log.info("  descartada (no lo nombra): %s", n["titulo"][:80])
+                    log.info("  descartada (no nombra ninguno de los temas): %s", n["titulo"][:70])
                     mem.marcar(kt, ku)
                     descartadas += 1
                     continue
@@ -766,12 +800,13 @@ def ciclo(cfg, mem, ia, tg):
                     log.info("  no se pudo abrir (se reintenta): %s", n["titulo"][:80])
                     en_espera += 1
                 else:
-                    log.info("  descartada (no se pudo abrir y el título no lo nombra): %s",
+                    log.info("  descartada (no se pudo abrir y el título no nombra el tema): %s",
                              n["titulo"][:80])
                     mem.marcar(kt, ku)
                     descartadas += 1
                 continue
 
+            n["destacada"] = menciona(nombres, n["titulo"], n["extracto"], texto)
             # 2) resumen
             if estado == "ok":
                 r = ia.resumir(n["etiqueta"], n["titulo"], n["fuente"], texto)
@@ -780,14 +815,14 @@ def ciclo(cfg, mem, ia, tg):
                     en_espera += 1
                     continue  # no se marca: se reintenta en la próxima revisión
                 if filtro and not r["relevante"]:
-                    log.info("  descartada (la IA dice que no es él): %s", n["titulo"][:80])
+                    log.info("  descartada (la IA dice que no es del tema): %s", n["titulo"][:80])
                     mem.marcar(kt, ku)
                     descartadas += 1
                     continue
                 resumen = r["resumen"]
             elif estado == "bloqueada":
-                if filtro and ia.es_el(n["titulo"], n["extracto"] or texto[:600]) is False:
-                    log.info("  descartada (la IA dice que no es él): %s", n["titulo"][:80])
+                if filtro and ia.es_el(n["etiqueta"], n["titulo"], n["extracto"] or texto[:600]) is False:
+                    log.info("  descartada (la IA dice que no es del tema): %s", n["titulo"][:80])
                     mem.marcar(kt, ku)
                     descartadas += 1
                     continue
@@ -808,7 +843,7 @@ def ciclo(cfg, mem, ia, tg):
         actualizadas = 0
         for n, previa in ya_enviadas.values():
             try:
-                if revisar_cambio(cfg, mem, ia, tg, n, previa, patron):
+                if revisar_cambio(cfg, mem, ia, tg, n, previa, patron_todos):
                     actualizadas += 1
             except Exception as ex:
                 log.warning("No pude revisar cambios de '%s': %s", previa["titulo"][:60], ex)
@@ -884,8 +919,9 @@ def main():
         return prueba(cfg, ia, tg)
 
     mem = Memoria(cfg["HORA_OLVIDO"])
-    log.info("Solo se mandan noticias que nombren a: %s. La memoria se borra todos los días a las %02d:%02d.",
-             cfg["NOMBRES"], mem.h, mem.m)
+    log.info("%d búsquedas en temas.txt. Las notas que nombran a %s salen con ⭐. "
+             "La memoria se borra todos los días a las %02d:%02d.",
+             len(cargar_temas(cfg)), cfg["NOMBRES"], mem.h, mem.m)
     if _gdecode is None:
         log.warning("Falta 'googlenewsdecoder': los links de Google News no se convertirán al link del diario.")
     if trafilatura is None:

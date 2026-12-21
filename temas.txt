@@ -1,22 +1,45 @@
-# Temas a buscar. Una línea por tema:   Etiqueta | búsqueda
-# - Las comillas buscan la frase exacta.  OR = cualquiera de las opciones.
-# - Podés agregar, borrar o comentar (#) líneas sin tocar el programa.
+# Temas a buscar. Una línea por búsqueda:
 #
-# IMPORTANTE: busques lo que busques, el bot SOLO manda las noticias que nombran al
-# Brigadier Ricardo Gabriel Cappabianca (ver NOMBRES en config.env). Por eso las búsquedas
-# de abajo giran todas alrededor de él: buscar temas generales solo trae notas que después
-# se descartan (y hace más lento cada ciclo).
+#     Etiqueta | búsqueda | palabras obligatorias
+#
+# - búsqueda: lo que se busca en Google News y Bing. Las comillas buscan la frase exacta,
+#   OR = cualquiera de las opciones.
+# - palabras obligatorias (separadas por coma): la nota TIENE que nombrar al menos una
+#   (en el título, el extracto o el texto). Sin mayúsculas ni tildes, da igual. Si no la
+#   nombra, se descarta. Después la IA confirma que sea de Fuerza Aérea / defensa /
+#   aviación / aeroespacio / Antártida (descarta recetas, pingüinos, radares de tránsito...).
+# - Varias líneas con la misma etiqueta = el mismo tema buscado de varias formas.
+# - Podés agregar, borrar o comentar (#) líneas sin tocar el programa.
+# - Los temas de arriba tienen prioridad si en una revisión hay más notas que el tope.
 
-Brigadier Cappabianca            | "Cappabianca" OR "Capabianca" OR "Capobianca"
-Brigadier Cappabianca            | "Ricardo Cappabianca" OR "Ricardo Capabianca" OR "Ricardo Gabriel Cappabianca" OR "Ricardo Gabriel Capabianca"
-Brigadier Cappabianca            | brigadier "Cappabianca" OR brigadier "Capabianca"
-Brigadier Cappabianca            | "Fuerza Aérea" "Cappabianca" OR "Fuerza Aérea" "Capabianca"
+# --- Brigadier Ricardo Gabriel Cappabianca (prioridad) ---
+Brigadier Cappabianca        | "Cappabianca" OR "Capabianca" OR "Capobianca" OR "Capiabianca"                         | cappabianca, capabianca, capobianca, capiabianca
+Brigadier Cappabianca        | "Ricardo Gabriel Cappabianca" OR "Ricardo Gabriel Capabianca" OR "Ricardo Capabianca" OR "Ricardo Capiabianca" | cappabianca, capabianca, capobianca, capiabianca
+Brigadier Cappabianca        | brigadier "Cappabianca" OR brigadier "Capabianca"                                       | cappabianca, capabianca, capobianca, capiabianca
 
-# Temas viejos (desactivados). Si los volvés a activar, igual solo pasan las notas que lo nombran.
-# Fuerza Aérea Argentina           | "Fuerza Aérea Argentina"
-# Base Aérea                       | "Base Aérea"
-# Brigada Aérea                    | "Brigada Aérea"
-# Campaña Antártica                | "Campaña Antártica"
-# Marambio                         | Marambio
-# C-130 H / J                      | "C-130" OR "C-130H" OR "C-130J" OR "Hércules C-130"
-# F-16                             | "F-16" OR "F16"
+# --- Otros brigadieres ---
+Brigadier Rodolfo Etchegaray | "Rodolfo Etchegaray" OR brigadier "Etchegaray"                                         | etchegaray
+Brigadier Aníbal Leiva       | "Aníbal Leiva" OR "Anibal Leiva" OR brigadier "Leiva"                                  | leiva
+
+# --- Fuerza Aérea ---
+Fuerza Aérea Argentina       | "Fuerza Aérea Argentina"                                                               | fuerza aerea argentina
+Fuerza Aérea                 | "Fuerza Aérea"                                                                         | fuerza aerea
+Base Aérea                   | "Base Aérea"                                                                           | base aerea
+Base Aérea Militar           | "Base Aérea Militar"                                                                   | base aerea militar
+Brigada                      | brigada militar OR "brigada aérea" OR "brigada del ejército"                           | brigada
+Brigada Aérea                | "Brigada Aérea"                                                                        | brigada aerea
+
+# --- Aeroespacio y radares ---
+Argentina Aeroespacio        | Argentina aeroespacio OR Argentina aeroespacial                                        | aeroespacio, aeroespacial
+Aeroespacio                  | aeroespacio OR aeroespacial                                                            | aeroespacio, aeroespacial
+Radares                      | radar OR radares (aéreo OR militar OR "Fuerza Aérea" OR defensa OR aeropuerto)         | radar, radares
+
+# --- Aeronaves ---
+F-16                         | "F-16" OR "F16"                                                                        | f 16, f16
+C-130 H / J                  | "C-130" OR "C-130H" OR "C-130J" OR "Hércules C-130"                                    | c 130, c130, c 130h, c 130j, c130h, c130j, hercules
+C-390                        | "C-390" OR "C390"                                                                      | c 390, c390
+KC-390                       | "KC-390" OR "KC390"                                                                    | kc 390, kc390
+
+# --- Antártida ---
+Campaña Antártica            | "Campaña Antártica"                                                                    | campana antartica
+Marambio                     | Marambio                                                                               | marambio
