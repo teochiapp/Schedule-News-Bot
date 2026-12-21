@@ -14,7 +14,9 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 import unicodedata
@@ -85,6 +87,10 @@ def cargar_config():
         "AVISAR_SIN_NOVEDADES": "si",
         # si = ese aviso llega sin sonido ni vibración (igual se ve en el chat)
         "AVISO_SILENCIOSO": "si",
+        # Cuántas revisiones reintenta una nota cuya página no cargó antes de mandarla igual
+        "REINTENTOS_NOTA": "3",
+        # Cuántos segundos espera a que Ollama abra si estaba cerrado
+        "ESPERA_OLLAMA_SEGUNDOS": "180",
     }
     ruta = os.path.join(BASE, "config.env")
     if os.path.exists(ruta):
@@ -237,6 +243,8 @@ class Memoria:
         n = self.db.execute("SELECT COUNT(*) FROM enviadas").fetchone()[0]
         self.db.execute("DELETE FROM vistos")
         self.db.execute("DELETE FROM enviadas")
+        self.db.execute("CREATE TABLE IF NOT EXISTS intentos (clave TEXT PRIMARY KEY, n INTEGER)")
+        self.db.execute("DELETE FROM intentos")
         self.db.execute("INSERT OR REPLACE INTO meta VALUES ('dia', ?)", (dia,))
         self.db.commit()
         if fila:
@@ -274,6 +282,14 @@ class Memoria:
              texto or "", ahora, ahora))
         self.db.commit()
         self.marcar(clave_nota(n["titulo"], n["fuente"]), clave_url(n["link"]))
+
+    def intento(self, clave):
+        """Suma un intento fallido para esta nota y devuelve cuántos lleva (hoy)."""
+        self.db.execute("CREATE TABLE IF NOT EXISTS intentos (clave TEXT PRIMARY KEY, n INTEGER)")
+        self.db.execute("INSERT INTO intentos VALUES (?,1) ON CONFLICT(clave) DO UPDATE SET n=n+1",
+                        (clave,))
+        self.db.commit()
+        return self.db.execute("SELECT n FROM intentos WHERE clave=?", (clave,)).fetchone()[0]
 
     def toca_revisar(self, fila, minutos):
         try:
@@ -333,31 +349,64 @@ def buscar_bing(consulta):
 
 
 def resolver_google(link):
-    """Convierte el link de news.google.com en el link real del diario."""
+    """Convierte el link de news.google.com en el link real del diario (con reintentos)."""
     if not _gdecode or "news.google.com" not in link:
         return link
-    try:
-        r = _gdecode(link, interval=1)
-        if isinstance(r, dict) and r.get("status") and r.get("decoded_url"):
-            return r["decoded_url"]
-    except Exception as ex:
-        log.debug("No se pudo decodificar link de Google: %s", ex)
+    for intento in range(3):
+        try:
+            r = _gdecode(link, interval=1)
+            if isinstance(r, dict) and r.get("status") and r.get("decoded_url"):
+                return r["decoded_url"]
+        except Exception as ex:
+            log.debug("No se pudo decodificar link de Google: %s", ex)
+        time.sleep(2 + intento * 3)
     return link
 
 
-def texto_de_nota(link):
-    if not trafilatura or "news.google.com" in link:
-        return ""
+# Frases típicas de muro de pago / publicación solo para registrados
+MUROS = ("suscribite", "suscribete", "suscribirse", "suscripcion", "hacete socio", "hazte socio",
+         "exclusivo para suscriptores", "solo para suscriptores", "contenido exclusivo",
+         "para seguir leyendo", "para continuar leyendo", "segui leyendo", "sigue leyendo",
+         "inicia sesion", "registrate", "registrese", "paywall", "acceso ilimitado")
+
+SIN_ACCESO = "No se puede hacer resumen porque la web no permite ver la publicación entera."
+SIN_CARGA = "No se pudo hacer el resumen porque la página de la nota no cargó (se intentó varias veces)."
+
+
+def obtener_nota(link):
+    """Baja la nota y devuelve {"texto", "estado"}.
+    estado: ok | bloqueada (paga, privada, pide registro o no deja leerla) | error (no cargó) |
+            sin_link (no se pudo sacar el link real de Google News)."""
+    if "news.google.com" in link:
+        return {"texto": "", "estado": "sin_link"}
+    if not trafilatura:
+        return {"texto": "", "estado": "error"}
     try:
-        r = requests.get(link, headers={"User-Agent": UA, "Accept-Language": "es-AR,es"},
-                         timeout=15)
-        if r.status_code != 200:
-            return ""
-        texto = trafilatura.extract(r.text, include_comments=False, include_tables=False,
+        r = requests.get(link, headers={"User-Agent": UA, "Accept-Language": "es-AR,es;q=0.9"},
+                         timeout=25, allow_redirects=True)
+    except requests.RequestException:
+        return {"texto": "", "estado": "error"}
+    if r.status_code in (401, 402, 403, 451):
+        return {"texto": "", "estado": "bloqueada"}
+    if r.status_code != 200:
+        return {"texto": "", "estado": "error"}
+    pagina = r.text or ""
+    texto = ""
+    try:
+        texto = trafilatura.extract(pagina, include_comments=False, include_tables=False,
                                     favor_precision=True) or ""
-        return texto[:6000]
+        if len(texto.split()) < 150:
+            otro = trafilatura.extract(pagina, include_comments=False, include_tables=False,
+                                       favor_recall=True) or ""
+            if len(otro.split()) > len(texto.split()):
+                texto = otro
     except Exception:
-        return ""
+        pass
+    palabras = len(texto.split())
+    con_muro = any(m in sin_acentos(pagina.lower()) for m in MUROS)
+    if palabras < 60 or (con_muro and palabras < 180):
+        return {"texto": texto[:15000], "estado": "bloqueada"}
+    return {"texto": texto[:15000], "estado": "ok"}
 
 
 # ----------------------------------------------------------------- IA local (Ollama)
@@ -366,13 +415,16 @@ Brigadier Ricardo Gabriel Cappabianca (Fuerza Aérea Argentina). En los medios s
 también aparece mal escrito como "Capabianca" o "Capobianca".
 Respondé SOLO con JSON válido con esta forma: {"relevante": true/false, "resumen": "..."}
 
-RESUMEN:
-- 3 o 4 oraciones, máximo 90 palabras, en español claro.
-- Contá qué tiene que ver Cappabianca con la noticia: qué hizo, qué dijo o en qué participó,
-  dónde y cuándo, con los datos concretos (cifras, cargos, lugares).
+RESUMEN (tiene que ser un resumen completo y bien hecho, no una línea suelta):
+- Entre 5 y 7 oraciones, entre 90 y 160 palabras, en español claro y bien redactado.
+- Primera oración: el hecho principal (qué pasó, dónde y cuándo).
+- Después: qué tiene que ver Cappabianca con la noticia (qué hizo, qué dijo, en qué
+  participó, qué cargo ocupa) y quiénes más intervienen.
+- Incluí los datos concretos que haya en el texto: cifras, fechas, cargos, nombres, lugares,
+  unidades, aeronaves. Si hay una frase textual importante de Cappabianca, citala entre comillas.
+- Cerrá con el contexto o las consecuencias que mencione la nota.
 - Solo hechos que estén en el texto. No inventes nada ni agregues opinión.
-- Si solo tenés el título y un extracto corto, resumí eso sin rellenar.
-- No empieces con "La nota" ni "El artículo".
+- No empieces con "La nota" ni "El artículo". No repitas el título tal cual.
 
 RELEVANTE:
 - true SOLO si el texto nombra al Brigadier Ricardo Gabriel Cappabianca (o su apellido con
@@ -383,24 +435,60 @@ RELEVANTE:
 
 SISTEMA_CAMBIO = """
 ESTA ES UNA ACTUALIZACIÓN: la nota ya se había mandado antes y el texto que recibís son
-SOLO las partes nuevas que se le agregaron. En el resumen contá qué cambió o qué se agregó,
-sin repetir lo que ya se sabía."""
+SOLO las partes nuevas que se le agregaron. En el resumen contá qué cambió o qué se agregó
+(entre 3 y 5 oraciones), sin repetir lo que ya se sabía."""
+
+SISTEMA_RELEVANCIA = """Decí si este título/extracto se refiere al Brigadier Ricardo Gabriel
+Cappabianca de la Fuerza Aérea Argentina (su apellido también aparece como Capabianca o
+Capobianca). Respondé SOLO con JSON: {"relevante": true/false, "resumen": ""}.
+false si es un homónimo u otra persona o tema."""
 
 
 class Resumidor:
-    """Resume con un modelo local de Ollama (gratis, sin API ni claves)."""
+    """Resume con un modelo local de Ollama (gratis, sin API ni claves).
+    Mientras hay notas para resumir, el modelo queda cargado; si Ollama se cae, lo espera
+    (y si está en esta PC intenta abrirlo) en vez de mandar notas sin resumen."""
 
     def __init__(self, cfg):
         self.url = cfg["OLLAMA_URL"].rstrip("/")
         self.modelo = cfg["OLLAMA_MODELO"]
         self.con_think = True
         self.ok = False
+        self.espera_max = int(cfg.get("ESPERA_OLLAMA_SEGUNDOS", "180"))
+
+    def _vivo(self):
+        try:
+            return requests.get(f"{self.url}/api/tags", timeout=10).json()
+        except Exception:
+            return None
+
+    def _abrir_ollama(self):
+        local = any(h in self.url for h in ("localhost", "127.0.0.1"))
+        exe = shutil.which("ollama")
+        if not local or not exe:
+            return
+        log.info("Ollama no responde: intento abrirlo...")
+        try:
+            extra = {}
+            if os.name == "nt":
+                extra["creationflags"] = 0x00000008 | 0x00000200  # DETACHED + NEW_PROCESS_GROUP
+            else:
+                extra["start_new_session"] = True
+            subprocess.Popen([exe, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             **extra)
+        except Exception as ex:
+            log.warning("No pude abrir Ollama: %s", ex)
 
     def preparar(self):
-        """Verifica que Ollama esté abierto y que el modelo esté descargado (si no, lo baja)."""
-        try:
-            tags = requests.get(f"{self.url}/api/tags", timeout=10).json()
-        except Exception:
+        """Espera a que Ollama esté abierto (lo abre si puede) y que el modelo esté descargado."""
+        tags = self._vivo()
+        if tags is None:
+            self._abrir_ollama()
+            limite = time.time() + self.espera_max
+            while tags is None and time.time() < limite:
+                time.sleep(5)
+                tags = self._vivo()
+        if tags is None:
             log.error("No encuentro Ollama en %s. Instalalo desde https://ollama.com/download "
                       "y dejalo abierto (aparece como una llama en la barra de tareas).", self.url)
             self.ok = False
@@ -425,51 +513,99 @@ class Resumidor:
     def hay_ia(self):
         return self.ok
 
-    def resumir(self, tema, titulo, fuente, texto, actualizacion=False):
+    def mantener_cargado(self):
+        """Carga el modelo y lo deja en memoria sin límite hasta que termine el ciclo."""
         if not self.ok and not self.preparar():
-            return None
-        prompt = (f"Tema buscado: {tema}\nTítulo: {titulo}\nMedio: {fuente}\n\n"
-                  f"Texto de la nota:\n{(texto or '(no disponible, usá solo el título)')[:5000]}")
-        sistema = SISTEMA + (SISTEMA_CAMBIO if actualizacion else "")
-        body = {"model": self.modelo, "stream": False, "format": "json", "keep_alive": "20m",
+            return False
+        try:
+            requests.post(f"{self.url}/api/generate",
+                          json={"model": self.modelo, "keep_alive": -1}, timeout=600)
+            return True
+        except Exception:
+            return False
+
+    def soltar(self):
+        """Terminado el ciclo, el modelo queda cargado 30 minutos más y después libera la RAM."""
+        try:
+            requests.post(f"{self.url}/api/generate",
+                          json={"model": self.modelo, "keep_alive": "30m"}, timeout=60)
+        except Exception:
+            pass
+
+    def _pedir(self, sistema, prompt, max_tokens=800):
+        body = {"model": self.modelo, "stream": False, "format": "json", "keep_alive": -1,
                 "messages": [{"role": "system", "content": sistema},
                              {"role": "user", "content": prompt}],
-                "options": {"temperature": 0.2, "num_ctx": 4096, "num_predict": 400}}
+                "options": {"temperature": 0.2, "num_ctx": 8192, "num_predict": max_tokens}}
         if self.con_think:
             body["think"] = False
-        for intento in range(2):
-            try:
-                r = requests.post(f"{self.url}/api/chat", json=body, timeout=600)
-            except requests.RequestException as ex:
-                log.error("Ollama no responde (%s). ¿Está abierto?", ex)
-                self.ok = False
+        for intento in range(4):
+            if not self.ok and not self.preparar():
                 return None
+            try:
+                r = requests.post(f"{self.url}/api/chat", json=body, timeout=900)
+            except requests.RequestException as ex:
+                log.warning("Ollama no respondió (%s). Reintento %d/3...", ex, intento + 1)
+                self.ok = False
+                time.sleep(10)
+                continue
             if r.status_code == 200:
                 try:
                     return self._json(r.json()["message"]["content"])
                 except Exception:
-                    return None
+                    log.warning("La IA respondió algo que no se pudo leer. Reintento...")
+                    continue
             if r.status_code == 400 and "think" in r.text.lower() and "think" in body:
                 self.con_think = False
                 body.pop("think")
                 continue
             if r.status_code == 404:
                 self.ok = False
-                if self.preparar():
-                    continue
-            log.error("Error de Ollama %s: %s", r.status_code, r.text[:300])
-            return None
+                continue
+            log.warning("Error de Ollama %s: %s", r.status_code, r.text[:300])
+            time.sleep(10)
         return None
+
+    def resumir(self, tema, titulo, fuente, texto, actualizacion=False):
+        """Devuelve {"relevante", "resumen"} con un resumen completo, o None si la IA no pudo."""
+        minimo = 35 if actualizacion else 70
+        prompt = (f"Tema buscado: {tema}\nTítulo: {titulo}\nMedio: {fuente}\n\n"
+                  f"Texto completo de la nota:\n{(texto or '')[:12000]}")
+        sistema = SISTEMA + (SISTEMA_CAMBIO if actualizacion else "")
+        mejor = None
+        for intento in range(3):
+            r = self._pedir(sistema, prompt)
+            if r is None:
+                return mejor
+            if not r["relevante"]:
+                return r
+            palabras = len(r["resumen"].split())
+            if mejor is None or palabras > len(mejor["resumen"].split()):
+                mejor = r
+            if palabras >= minimo and normalizar(r["resumen"]) != normalizar(titulo):
+                return r
+            log.info("  el resumen quedó corto (%d palabras), le pido que lo rehaga...", palabras)
+            prompt += ("\n\nIMPORTANTE: tu resumen anterior quedó corto o incompleto. Rehacelo "
+                       "completo, con todos los datos concretos de la nota, siguiendo las reglas.")
+        # tres intentos: acepto el mejor solo si es razonable
+        if mejor and len(mejor["resumen"].split()) >= minimo * 0.6:
+            return mejor
+        return None
+
+    def es_el(self, titulo, extracto):
+        """Chequeo rápido de homónimos cuando no hay texto completo. None si no hay IA."""
+        if not self.ok and not self.preparar():
+            return None
+        r = self._pedir(SISTEMA_RELEVANCIA, f"Título: {titulo}\nExtracto: {extracto or '-'}",
+                        max_tokens=100)
+        return None if r is None else r["relevante"]
 
     @staticmethod
     def _json(txt):
-        try:
-            m = re.search(r"\{.*\}", txt, re.S)
-            obj = json.loads(m.group(0) if m else txt)
-            return {"relevante": bool(obj.get("relevante", True)),
-                    "resumen": str(obj.get("resumen", "")).strip()}
-        except Exception:
-            return None
+        m = re.search(r"\{.*\}", txt, re.S)
+        obj = json.loads(m.group(0) if m else txt)
+        return {"relevante": bool(obj.get("relevante", True)),
+                "resumen": str(obj.get("resumen", "")).strip()}
 
 
 # ----------------------------------------------------------------- Telegram
@@ -517,7 +653,8 @@ def revisar_cambio(cfg, mem, ia, tg, n, previa, patron):
     """Vuelve a abrir una nota ya enviada. Si tiene texto nuevo, la reenvía como ACTUALIZADA."""
     if not mem.toca_revisar(previa, int(cfg["REVISAR_CAMBIOS_MINUTOS"])):
         return False
-    texto = texto_de_nota(previa["link"])
+    nota = obtener_nota(previa["link"])
+    texto = nota["texto"] if nota["estado"] == "ok" else ""
     viejo = previa["texto"] or ""
     if not texto:
         mem.marcar_revisada(previa["id"])
@@ -538,9 +675,11 @@ def revisar_cambio(cfg, mem, ia, tg, n, previa, patron):
     agregado = "\n".join(nuevas)
     r = ia.resumir(n["etiqueta"], n["titulo"], n["fuente"] or previa["fuente"], agregado,
                    actualizacion=True)
-    resumen = (r or {}).get("resumen") or " ".join(agregado.split()[:80]) + "…"
+    if not r or not r["resumen"]:
+        log.info("  la IA no pudo resumir la actualización; se reintenta en la próxima revisión.")
+        return False  # no marco revisada: vuelve a intentar
     n = dict(n, link=previa["link"], fuente=n["fuente"] or previa["fuente"])
-    if tg.enviar(armar_mensaje(n, resumen, n["etiqueta"], actualizada=True)):
+    if tg.enviar(armar_mensaje(n, r["resumen"], n["etiqueta"], actualizada=True)):
         mem.marcar_revisada(previa["id"], texto=texto, titulo=n["titulo"], nueva_version=True)
         log.info("  ACTUALIZADA (%d palabras nuevas): %s", palabras, n["titulo"][:80])
         return True
@@ -556,6 +695,7 @@ def ciclo(cfg, mem, ia, tg):
     tope = int(cfg["MAX_NOTICIAS_POR_CICLO"])
     filtro = si(cfg["FILTRO_IA"])
     patron = patron_nombres(cfg)
+    reintentos = int(cfg["REINTENTOS_NOTA"])
 
     candidatos, ya_enviadas, titulos_ciclo = [], {}, set()
     for etiqueta, consulta in cargar_temas():
@@ -592,53 +732,99 @@ def ciclo(cfg, mem, ia, tg):
                  len(candidatos), tope)
         candidatos = candidatos[-tope:]
 
-    enviadas = descartadas = 0
-    for n in candidatos:
-        if n.get("google"):
-            n["link"] = resolver_google(n["link"])
-        ku = clave_url(n["link"])
-        kt = clave_nota(n["titulo"], n["fuente"])
-        previa = mem.buscar_enviada(n["titulo"], n["fuente"], ku)
-        if previa is not None:
-            ya_enviadas.setdefault(previa["id"], (n, previa))
-            mem.marcar(kt)
-            continue
-        if mem.esta(ku):
-            mem.marcar(kt)
-            continue
-        texto = texto_de_nota(n["link"])
-        # 1) filtro duro: tiene que nombrar al brigadier en el título, el extracto o la nota
-        if not menciona(patron, n["titulo"], n["extracto"], texto):
-            log.info("  descartada (no lo nombra): %s", n["titulo"][:80])
-            mem.marcar(kt, ku)
-            descartadas += 1
-            continue
-        # 2) la IA descarta homónimos u otras personas con el mismo apellido
-        r = ia.resumir(n["etiqueta"], n["titulo"], n["fuente"], texto or n["extracto"])
-        if r and filtro and not r["relevante"]:
-            log.info("  descartada (la IA dice que no es él): %s", n["titulo"][:80])
-            mem.marcar(kt, ku)
-            descartadas += 1
-            continue
-        resumen = (r or {}).get("resumen") or n["extracto"] or "(Sin resumen disponible)"
-        if tg.enviar(armar_mensaje(n, resumen, n["etiqueta"])):
-            mem.registrar_envio(n, texto)
-            enviadas += 1
-            log.info("  enviada: %s", n["titulo"][:80])
+    if candidatos or ya_enviadas:
+        ia.mantener_cargado()  # el modelo queda cargado hasta resumir la última nota
 
-    actualizadas = 0
-    for n, previa in ya_enviadas.values():
-        try:
-            if revisar_cambio(cfg, mem, ia, tg, n, previa, patron):
-                actualizadas += 1
-        except Exception as ex:
-            log.warning("No pude revisar cambios de '%s': %s", previa["titulo"][:60], ex)
+    enviadas = descartadas = en_espera = 0
+    try:
+        for n in candidatos:
+            if n.get("google"):
+                n["link"] = resolver_google(n["link"])
+            ku = clave_url(n["link"])
+            kt = clave_nota(n["titulo"], n["fuente"])
+            previa = mem.buscar_enviada(n["titulo"], n["fuente"], ku)
+            if previa is not None:
+                ya_enviadas.setdefault(previa["id"], (n, previa))
+                mem.marcar(kt)
+                continue
+            if mem.esta(ku):
+                mem.marcar(kt)
+                continue
 
-    log.info("Ciclo terminado: %d enviadas, %d actualizadas, %d descartadas.",
-             enviadas, actualizadas, descartadas)
+            nota = obtener_nota(n["link"])
+            texto, estado = nota["texto"], nota["estado"]
+
+            # 1) filtro duro: tiene que nombrar al brigadier en el título, el extracto o la nota
+            if not menciona(patron, n["titulo"], n["extracto"], texto):
+                if estado == "ok" or estado == "bloqueada":
+                    log.info("  descartada (no lo nombra): %s", n["titulo"][:80])
+                    mem.marcar(kt, ku)
+                    descartadas += 1
+                    continue
+                # no se pudo abrir la nota: no se sabe si lo nombra. Reintento más tarde.
+                if mem.intento(kt) < reintentos:
+                    log.info("  no se pudo abrir (se reintenta): %s", n["titulo"][:80])
+                    en_espera += 1
+                else:
+                    log.info("  descartada (no se pudo abrir y el título no lo nombra): %s",
+                             n["titulo"][:80])
+                    mem.marcar(kt, ku)
+                    descartadas += 1
+                continue
+
+            # 2) resumen
+            if estado == "ok":
+                r = ia.resumir(n["etiqueta"], n["titulo"], n["fuente"], texto)
+                if r is None:
+                    log.warning("  la IA no pudo resumir, queda en espera: %s", n["titulo"][:80])
+                    en_espera += 1
+                    continue  # no se marca: se reintenta en la próxima revisión
+                if filtro and not r["relevante"]:
+                    log.info("  descartada (la IA dice que no es él): %s", n["titulo"][:80])
+                    mem.marcar(kt, ku)
+                    descartadas += 1
+                    continue
+                resumen = r["resumen"]
+            elif estado == "bloqueada":
+                if filtro and ia.es_el(n["titulo"], n["extracto"] or texto[:600]) is False:
+                    log.info("  descartada (la IA dice que no es él): %s", n["titulo"][:80])
+                    mem.marcar(kt, ku)
+                    descartadas += 1
+                    continue
+                resumen = SIN_ACCESO
+                log.info("  web paga/privada, va sin resumen: %s", n["titulo"][:80])
+            else:  # error o sin_link: la página no cargó
+                if mem.intento(kt) < reintentos:
+                    log.info("  la nota no cargó (se reintenta): %s", n["titulo"][:80])
+                    en_espera += 1
+                    continue
+                resumen = SIN_CARGA
+
+            if tg.enviar(armar_mensaje(n, resumen, n["etiqueta"])):
+                mem.registrar_envio(n, texto if estado == "ok" else "")
+                enviadas += 1
+                log.info("  enviada: %s", n["titulo"][:80])
+
+        actualizadas = 0
+        for n, previa in ya_enviadas.values():
+            try:
+                if revisar_cambio(cfg, mem, ia, tg, n, previa, patron):
+                    actualizadas += 1
+            except Exception as ex:
+                log.warning("No pude revisar cambios de '%s': %s", previa["titulo"][:60], ex)
+    finally:
+        if candidatos or ya_enviadas:
+            ia.soltar()
+
+    log.info("Ciclo terminado: %d enviadas, %d actualizadas, %d descartadas, %d en espera.",
+             enviadas, actualizadas, descartadas, en_espera)
     if enviadas == 0 and actualizadas == 0 and si(cfg["AVISAR_SIN_NOVEDADES"]):
         hora = datetime.now(ARG).strftime("%d/%m/%Y %H:%M")
-        tg.enviar(f"🕒 {hora} · No hay noticias nuevas.", silencioso=si(cfg["AVISO_SILENCIOSO"]))
+        msg = f"🕒 {hora} · No hay noticias nuevas."
+        if en_espera:
+            msg = (f"🕒 {hora} · ⏳ Hay {en_espera} nota(s) en espera (la IA o la página no "
+                   f"respondieron). Se reintentan en la próxima revisión.")
+        tg.enviar(msg, silencioso=si(cfg["AVISO_SILENCIOSO"]))
 
 
 def mostrar_chatid(cfg):
@@ -693,7 +879,7 @@ def main():
             time.sleep(60)
     ia, tg = Resumidor(cfg), Telegram(cfg)
     if not ia.preparar():
-        log.warning("Sin IA por ahora: se mandarán las noticias sin resumen hasta que Ollama esté abierto.")
+        log.warning("Sin IA por ahora: las notas quedan en espera hasta que Ollama responda (no se mandan resúmenes a medias).")
     if a.prueba:
         return prueba(cfg, ia, tg)
 

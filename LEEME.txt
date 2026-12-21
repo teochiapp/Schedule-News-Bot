@@ -18,6 +18,13 @@ Todo gira alrededor del BRIGADIER RICARDO GABRIEL CAPPABIANCA:
     como "🔄 ACTUALIZADA", con un resumen de lo que se agregó.
   - Si en una revisión no hay nada nuevo, manda "🕒 hora · No hay noticias nuevas" (así sabés
     que sigue andando). Si tiene un error, manda un aviso ⚠️.
+  - Resúmenes completos (5 a 7 oraciones con los datos concretos de la nota). Si la IA devuelve
+    algo corto, se lo pide de nuevo. Nunca manda un resumen a medias: si Ollama está cerrado o
+    no responde, la nota queda en espera y se reintenta en la próxima revisión.
+  - Ollama queda cargado hasta resumir la última nota de cada revisión. Si está cerrado, el bot
+    intenta abrirlo solo y lo espera hasta 3 minutos.
+  - Si la nota es paga, privada o pide registrarse, la manda igual con el aviso:
+    "No se puede hacer resumen porque la web no permite ver la publicación entera."
   - Recuerda todo lo que mandó durante el día. Todos los días a las 23:59 olvida todo y
     arranca de cero (y desde ahí solo toma noticias publicadas ese día nuevo).
 
@@ -83,6 +90,8 @@ REVISAR_CAMBIOS_MINUTOS  cada cuánto vuelve a abrir una nota enviada para ver s
 MIN_PALABRAS_CAMBIO      palabras nuevas mínimas para reenviarla como actualizada (25)
 AVISAR_SIN_NOVEDADES     si / no  -> manda "🕒 hora · No hay noticias nuevas" si no encontró nada
 AVISO_SILENCIOSO         si / no  -> ese aviso llega sin sonido
+REINTENTOS_NOTA          revisiones que reintenta una nota cuya página no carga (3)
+ESPERA_OLLAMA_SEGUNDOS   cuánto espera a que Ollama abra si estaba cerrado (180)
 
 Temas: editá temas.txt (una línea por tema: Etiqueta | búsqueda).
 Si un tema trae mucha basura, hacé la búsqueda más específica con comillas.
