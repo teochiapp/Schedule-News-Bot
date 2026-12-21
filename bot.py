@@ -71,6 +71,16 @@ def cargar_config():
         "MAX_NOTICIAS_POR_CICLO": "30",
         "FILTRO_IA": "si",
         "VISTA_PREVIA_LINK": "si",
+        # Solo se manda una noticia si nombra a alguno de estos (sin importar mayúsculas/acentos)
+        "NOMBRES": "Cappabianca, Capabianca, Capobianca",
+        # A esta hora (Argentina) el bot olvida todo lo que mandó y arranca un día nuevo
+        "HORA_OLVIDO": "23:59",
+        # si = después de olvidar, solo considera noticias publicadas desde esa hora
+        "SOLO_NOTICIAS_DEL_DIA": "si",
+        # Cada cuántos minutos vuelve a abrir una nota ya enviada para ver si cambió
+        "REVISAR_CAMBIOS_MINUTOS": "30",
+        # Cuántas palabras nuevas tiene que tener una nota para reenviarla como actualizada
+        "MIN_PALABRAS_CAMBIO": "25",
     }
     ruta = os.path.join(BASE, "config.env")
     if os.path.exists(ruta):
@@ -122,6 +132,11 @@ def clave_titulo(titulo):
     return "t:" + re.sub(r"\s+", " ", t).strip()[:90]
 
 
+def clave_nota(titulo, fuente):
+    """Mismo título + mismo medio. Dos medios distintos con el mismo título NO son duplicado."""
+    return clave_titulo(titulo) + "|" + normalizar(fuente)
+
+
 def clave_url(url):
     try:
         p = urlparse(url)
@@ -145,13 +160,87 @@ def fecha_de(entry):
     return datetime.now(timezone.utc)
 
 
-# ----------------------------------------------------------------- base de datos
-class Vistos:
-    def __init__(self):
-        self.db = sqlite3.connect(os.path.join(DATOS, "vistos.db"))
-        self.db.execute("CREATE TABLE IF NOT EXISTS vistos (clave TEXT PRIMARY KEY, fecha TEXT)")
-        self.db.commit()
+def normalizar(t):
+    t = sin_acentos((t or "").lower())
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", t)).strip()
 
+
+def patron_nombres(cfg):
+    nombres = [normalizar(x) for x in cfg["NOMBRES"].split(",") if normalizar(x)]
+    if not nombres:
+        return None
+    return re.compile(r"\b(" + "|".join(re.escape(n) for n in nombres) + r")\b")
+
+
+def menciona(patron, *textos):
+    """True si alguno de los textos nombra a la persona buscada."""
+    if patron is None:
+        return True
+    return any(t and patron.search(normalizar(t)) for t in textos)
+
+
+def oraciones(texto):
+    partes = re.split(r"(?<=[.!?])\s+|\n+", texto or "")
+    return [p.strip() for p in partes if len(p.split()) >= 5]
+
+
+def novedades(viejo, nuevo):
+    """Devuelve las oraciones de 'nuevo' que no estaban en 'viejo'."""
+    antes = {normalizar(o) for o in oraciones(viejo)}
+    return [o for o in oraciones(nuevo) if normalizar(o) not in antes]
+
+
+# ----------------------------------------------------------------- memoria del día
+class Memoria:
+    """Recuerda lo que se mandó (y lo descartado) durante el día. A HORA_OLVIDO borra todo."""
+
+    def __init__(self, hora_olvido="23:59"):
+        try:
+            h, m = [int(x) for x in hora_olvido.split(":")]
+        except Exception:
+            h, m = 23, 59
+        self.h, self.m = h, m
+        self.db = sqlite3.connect(os.path.join(DATOS, "vistos.db"))
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS vistos (clave TEXT PRIMARY KEY, fecha TEXT);
+            CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+            CREATE TABLE IF NOT EXISTS enviadas (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                clave_url TEXT, clave_titulo TEXT, titulo TEXT, link TEXT, fuente TEXT,
+                texto TEXT, enviada TEXT, revisada TEXT, versiones INTEGER DEFAULT 1);
+            CREATE INDEX IF NOT EXISTS ix_env_url ON enviadas(clave_url);
+            CREATE INDEX IF NOT EXISTS ix_env_tit ON enviadas(clave_titulo);
+        """)
+        self.db.commit()
+        self.olvidar_si_toca()
+
+    # --- manejo del día
+    def ultimo_olvido(self):
+        """Momento (hora Argentina) del último borrado programado."""
+        ahora = datetime.now(ARG)
+        corte = ahora.replace(hour=self.h, minute=self.m, second=0, microsecond=0)
+        return corte if ahora >= corte else corte - timedelta(days=1)
+
+    def proximo_olvido(self):
+        return self.ultimo_olvido() + timedelta(days=1)
+
+    def olvidar_si_toca(self):
+        dia = self.ultimo_olvido().isoformat()
+        fila = self.db.execute("SELECT v FROM meta WHERE k='dia'").fetchone()
+        if fila and fila["v"] == dia:
+            return False
+        n = self.db.execute("SELECT COUNT(*) FROM enviadas").fetchone()[0]
+        self.db.execute("DELETE FROM vistos")
+        self.db.execute("DELETE FROM enviadas")
+        self.db.execute("INSERT OR REPLACE INTO meta VALUES ('dia', ?)", (dia,))
+        self.db.commit()
+        if fila:
+            log.info("Memoria borrada (%02d:%02d): se olvidaron %d noticias enviadas. Arranca un día nuevo.",
+                     self.h, self.m, n)
+        return True
+
+    # --- noticias descartadas / ya procesadas
     def esta(self, *claves):
         for c in claves:
             if c and self.db.execute("SELECT 1 FROM vistos WHERE clave=?", (c,)).fetchone():
@@ -165,9 +254,39 @@ class Vistos:
                 self.db.execute("INSERT OR IGNORE INTO vistos VALUES (?,?)", (c, ahora))
         self.db.commit()
 
-    def limpiar_viejos(self, dias=30):
-        limite = (datetime.now(timezone.utc) - timedelta(days=dias)).isoformat()
-        self.db.execute("DELETE FROM vistos WHERE fecha < ?", (limite,))
+    # --- noticias enviadas
+    def buscar_enviada(self, titulo, fuente, ku):
+        """Devuelve la nota ya enviada si es del MISMO medio (mismo link, o mismo título en el
+        mismo medio). La misma noticia en otro medio no cuenta: esa sí se manda."""
+        return self.db.execute("SELECT * FROM enviadas WHERE clave_url=? OR clave_titulo=?",
+                               (ku, clave_nota(titulo, fuente))).fetchone()
+
+    def registrar_envio(self, n, texto):
+        ahora = datetime.now(timezone.utc).isoformat()
+        self.db.execute(
+            "INSERT INTO enviadas (clave_url, clave_titulo, titulo, link, fuente, texto, enviada, revisada) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (clave_url(n["link"]), clave_nota(n["titulo"], n["fuente"]), n["titulo"], n["link"], n["fuente"],
+             texto or "", ahora, ahora))
+        self.db.commit()
+        self.marcar(clave_nota(n["titulo"], n["fuente"]), clave_url(n["link"]))
+
+    def toca_revisar(self, fila, minutos):
+        try:
+            ultima = datetime.fromisoformat(fila["revisada"])
+        except Exception:
+            return True
+        return datetime.now(timezone.utc) - ultima >= timedelta(minutes=minutos)
+
+    def marcar_revisada(self, id_, texto=None, titulo=None, nueva_version=False):
+        ahora = datetime.now(timezone.utc).isoformat()
+        self.db.execute("UPDATE enviadas SET revisada=? WHERE id=?", (ahora, id_))
+        if texto is not None:
+            self.db.execute("UPDATE enviadas SET texto=? WHERE id=?", (texto, id_))
+        if titulo:
+            self.db.execute("UPDATE enviadas SET titulo=? WHERE id=?", (titulo, id_))
+        if nueva_version:
+            self.db.execute("UPDATE enviadas SET versiones=versiones+1 WHERE id=?", (id_,))
         self.db.commit()
 
 
@@ -238,21 +357,30 @@ def texto_de_nota(link):
 
 
 # ----------------------------------------------------------------- IA local (Ollama)
-SISTEMA = """Sos un editor de noticias argentino especializado en defensa, aviación y aeroespacio.
+SISTEMA = """Sos un editor de noticias argentino que sigue todo lo que se publica sobre el
+Brigadier Ricardo Gabriel Cappabianca (Fuerza Aérea Argentina). En los medios su apellido
+también aparece mal escrito como "Capabianca" o "Capobianca".
 Respondé SOLO con JSON válido con esta forma: {"relevante": true/false, "resumen": "..."}
 
 RESUMEN:
 - 3 o 4 oraciones, máximo 90 palabras, en español claro.
-- Decí qué pasó, quién, dónde y cuándo, con los datos concretos (cifras, cargos, modelos de aeronaves, lugares).
+- Contá qué tiene que ver Cappabianca con la noticia: qué hizo, qué dijo o en qué participó,
+  dónde y cuándo, con los datos concretos (cifras, cargos, lugares).
 - Solo hechos que estén en el texto. No inventes nada ni agregues opinión.
 - Si solo tenés el título y un extracto corto, resumí eso sin rellenar.
 - No empieces con "La nota" ni "El artículo".
 
 RELEVANTE:
-- true si la nota trata realmente del tema buscado en el contexto de Fuerzas Armadas, defensa,
-  aviación militar o civil, aeroespacio, Antártida, radares de vigilancia/meteorológicos o la Fuerza Aérea.
-- false si es otra cosa con palabras parecidas: radares de tránsito o de velocidad, brigadas de policía,
-  de bomberos o de salud, deportes, homónimos, espectáculos, etc."""
+- true SOLO si el texto nombra al Brigadier Ricardo Gabriel Cappabianca (o su apellido con
+  alguna de esas grafías) y se refiere a él.
+- false si no lo nombra, aunque hable de la Fuerza Aérea, defensa, aviones, la Antártida, etc.
+- false si es otra persona con el mismo apellido (un homónimo que no es el brigadier)
+  o si es otra cosa: recetas, animales, deportes, espectáculos, etc."""
+
+SISTEMA_CAMBIO = """
+ESTA ES UNA ACTUALIZACIÓN: la nota ya se había mandado antes y el texto que recibís son
+SOLO las partes nuevas que se le agregaron. En el resumen contá qué cambió o qué se agregó,
+sin repetir lo que ya se sabía."""
 
 
 class Resumidor:
@@ -293,13 +421,14 @@ class Resumidor:
     def hay_ia(self):
         return self.ok
 
-    def resumir(self, tema, titulo, fuente, texto):
+    def resumir(self, tema, titulo, fuente, texto, actualizacion=False):
         if not self.ok and not self.preparar():
             return None
         prompt = (f"Tema buscado: {tema}\nTítulo: {titulo}\nMedio: {fuente}\n\n"
                   f"Texto de la nota:\n{(texto or '(no disponible, usá solo el título)')[:5000]}")
+        sistema = SISTEMA + (SISTEMA_CAMBIO if actualizacion else "")
         body = {"model": self.modelo, "stream": False, "format": "json", "keep_alive": "20m",
-                "messages": [{"role": "system", "content": SISTEMA},
+                "messages": [{"role": "system", "content": sistema},
                              {"role": "user", "content": prompt}],
                 "options": {"temperature": 0.2, "num_ctx": 4096, "num_predict": 400}}
         if self.con_think:
@@ -364,10 +493,11 @@ class Telegram:
         return False
 
 
-def armar_mensaje(n, resumen, etiqueta):
+def armar_mensaje(n, resumen, etiqueta, actualizada=False):
     e = html.escape
     fecha = n["fecha"].astimezone(ARG).strftime("%d/%m/%Y %H:%M")
-    partes = [f"📰 <b>{e(n['titulo'])}</b>",
+    cabeza = "🔄 <b>ACTUALIZADA</b> · " if actualizada else "📰 "
+    partes = [f"{cabeza}<b>{e(n['titulo'])}</b>",
               f"🗞 {e(n['fuente'] or 'Fuente desconocida')} · 🕒 {fecha}",
               "",
               e(resumen),
@@ -378,13 +508,51 @@ def armar_mensaje(n, resumen, etiqueta):
 
 
 # ----------------------------------------------------------------- ciclo principal
-def ciclo(cfg, vistos, ia, tg):
+def revisar_cambio(cfg, mem, ia, tg, n, previa, patron):
+    """Vuelve a abrir una nota ya enviada. Si tiene texto nuevo, la reenvía como ACTUALIZADA."""
+    if not mem.toca_revisar(previa, int(cfg["REVISAR_CAMBIOS_MINUTOS"])):
+        return False
+    texto = texto_de_nota(previa["link"])
+    viejo = previa["texto"] or ""
+    if not texto:
+        mem.marcar_revisada(previa["id"])
+        return False
+    if not viejo:
+        # la primera vez no se pudo leer la nota: guardo esta versión como base para comparar
+        mem.marcar_revisada(previa["id"], texto=texto)
+        return False
+    if len(texto) < len(viejo) * 0.5:
+        # vino mucho más corta (muro de pago, error de carga): no la tomo como cambio
+        mem.marcar_revisada(previa["id"])
+        return False
+    nuevas = novedades(viejo, texto)
+    palabras = sum(len(o.split()) for o in nuevas)
+    if palabras < int(cfg["MIN_PALABRAS_CAMBIO"]) or not menciona(patron, n["titulo"], texto):
+        mem.marcar_revisada(previa["id"])
+        return False
+    agregado = "\n".join(nuevas)
+    r = ia.resumir(n["etiqueta"], n["titulo"], n["fuente"] or previa["fuente"], agregado,
+                   actualizacion=True)
+    resumen = (r or {}).get("resumen") or " ".join(agregado.split()[:80]) + "…"
+    n = dict(n, link=previa["link"], fuente=n["fuente"] or previa["fuente"])
+    if tg.enviar(armar_mensaje(n, resumen, n["etiqueta"], actualizada=True)):
+        mem.marcar_revisada(previa["id"], texto=texto, titulo=n["titulo"], nueva_version=True)
+        log.info("  ACTUALIZADA (%d palabras nuevas): %s", palabras, n["titulo"][:80])
+        return True
+    return False
+
+
+def ciclo(cfg, mem, ia, tg):
+    mem.olvidar_si_toca()
     horas = int(cfg["ANTIGUEDAD_MAX_HORAS"])
     limite = datetime.now(timezone.utc) - timedelta(hours=horas)
+    if si(cfg["SOLO_NOTICIAS_DEL_DIA"]):
+        limite = max(limite, mem.ultimo_olvido().astimezone(timezone.utc))
     tope = int(cfg["MAX_NOTICIAS_POR_CICLO"])
     filtro = si(cfg["FILTRO_IA"])
+    patron = patron_nombres(cfg)
 
-    candidatos, titulos_ciclo = [], set()
+    candidatos, ya_enviadas, titulos_ciclo = [], {}, set()
     for etiqueta, consulta in cargar_temas():
         encontrados = []
         for nombre, fn in (("Google", lambda: buscar_google(consulta, horas)),
@@ -397,11 +565,17 @@ def ciclo(cfg, vistos, ia, tg):
         for n in encontrados:
             if not n["titulo"] or not n["link"] or n["fecha"] < limite:
                 continue
-            kt = clave_titulo(n["titulo"])
-            if kt in titulos_ciclo or vistos.esta(kt, clave_url(n["link"])):
+            kt, ku = clave_nota(n["titulo"], n["fuente"]), clave_url(n["link"])
+            if kt in titulos_ciclo or ku in titulos_ciclo:
                 continue
-            titulos_ciclo.add(kt)
+            titulos_ciclo.update((kt, ku))
             n["etiqueta"] = etiqueta
+            previa = mem.buscar_enviada(n["titulo"], n["fuente"], ku)
+            if previa is not None:  # mismo medio, misma nota: solo se revisa si cambió
+                ya_enviadas.setdefault(previa["id"], (n, previa))
+                continue
+            if mem.esta(kt, ku):
+                continue
             candidatos.append(n)
             nuevos += 1
         log.info("%-38s %3d resultados, %2d nuevos", etiqueta[:38], len(encontrados), nuevos)
@@ -409,7 +583,7 @@ def ciclo(cfg, vistos, ia, tg):
 
     candidatos.sort(key=lambda x: x["fecha"])
     if len(candidatos) > tope:
-        log.info("Hay %d noticias nuevas; mando las %d más recientes (el resto queda para el próximo ciclo).",
+        log.info("Hay %d noticias nuevas; reviso las %d más recientes (el resto queda para el próximo ciclo).",
                  len(candidatos), tope)
         candidatos = candidatos[-tope:]
 
@@ -418,24 +592,45 @@ def ciclo(cfg, vistos, ia, tg):
         if n.get("google"):
             n["link"] = resolver_google(n["link"])
         ku = clave_url(n["link"])
-        kt = clave_titulo(n["titulo"])
-        if vistos.esta(ku):
-            vistos.marcar(kt)
+        kt = clave_nota(n["titulo"], n["fuente"])
+        previa = mem.buscar_enviada(n["titulo"], n["fuente"], ku)
+        if previa is not None:
+            ya_enviadas.setdefault(previa["id"], (n, previa))
+            mem.marcar(kt)
             continue
-        texto = texto_de_nota(n["link"]) or n["extracto"]
-        r = ia.resumir(n["etiqueta"], n["titulo"], n["fuente"], texto)
+        if mem.esta(ku):
+            mem.marcar(kt)
+            continue
+        texto = texto_de_nota(n["link"])
+        # 1) filtro duro: tiene que nombrar al brigadier en el título, el extracto o la nota
+        if not menciona(patron, n["titulo"], n["extracto"], texto):
+            log.info("  descartada (no lo nombra): %s", n["titulo"][:80])
+            mem.marcar(kt, ku)
+            descartadas += 1
+            continue
+        # 2) la IA descarta homónimos u otras personas con el mismo apellido
+        r = ia.resumir(n["etiqueta"], n["titulo"], n["fuente"], texto or n["extracto"])
         if r and filtro and not r["relevante"]:
-            log.info("  descartada (no es del tema): %s", n["titulo"][:80])
-            vistos.marcar(kt, ku)
+            log.info("  descartada (la IA dice que no es él): %s", n["titulo"][:80])
+            mem.marcar(kt, ku)
             descartadas += 1
             continue
         resumen = (r or {}).get("resumen") or n["extracto"] or "(Sin resumen disponible)"
         if tg.enviar(armar_mensaje(n, resumen, n["etiqueta"])):
-            vistos.marcar(kt, ku)
+            mem.registrar_envio(n, texto)
             enviadas += 1
             log.info("  enviada: %s", n["titulo"][:80])
 
-    log.info("Ciclo terminado: %d enviadas, %d descartadas por no ser del tema.", enviadas, descartadas)
+    actualizadas = 0
+    for n, previa in ya_enviadas.values():
+        try:
+            if revisar_cambio(cfg, mem, ia, tg, n, previa, patron):
+                actualizadas += 1
+        except Exception as ex:
+            log.warning("No pude revisar cambios de '%s': %s", previa["titulo"][:60], ex)
+
+    log.info("Ciclo terminado: %d enviadas, %d actualizadas, %d descartadas.",
+             enviadas, actualizadas, descartadas)
 
 
 def mostrar_chatid(cfg):
@@ -455,9 +650,10 @@ def mostrar_chatid(cfg):
 
 def prueba(cfg, ia, tg):
     print("Probando la IA local (Ollama, modelo %s)..." % ia.modelo)
-    r = ia.resumir("Marambio", "Prueba del bot",
-                   "Prueba", "La Base Marambio recibió un vuelo de un Hércules C-130 de la Fuerza "
-                             "Aérea Argentina con carga y personal para la Campaña Antártica.")
+    r = ia.resumir("Brigadier Cappabianca", "Prueba del bot",
+                   "Prueba", "El Brigadier Ricardo Gabriel Cappabianca encabezó en la Base Marambio "
+                             "la recepción de un Hércules C-130 de la Fuerza Aérea Argentina con carga "
+                             "y personal para la Campaña Antártica.")
     print("  IA:", r if r else "FALLÓ (¿está abierto Ollama? mirá bot.log)")
     print("Probando Telegram...")
     ok = tg.enviar("✅ El bot de noticias está funcionando.")
@@ -493,8 +689,9 @@ def main():
     if a.prueba:
         return prueba(cfg, ia, tg)
 
-    vistos = Vistos()
-    vistos.limpiar_viejos()
+    mem = Memoria(cfg["HORA_OLVIDO"])
+    log.info("Solo se mandan noticias que nombren a: %s. La memoria se borra todos los días a las %02d:%02d.",
+             cfg["NOMBRES"], mem.h, mem.m)
     if _gdecode is None:
         log.warning("Falta 'googlenewsdecoder': los links de Google News no se convertirán al link del diario.")
     if trafilatura is None:
@@ -502,14 +699,27 @@ def main():
 
     while True:
         try:
-            ciclo(cfg, vistos, ia, tg)
+            ciclo(cfg, mem, ia, tg)
         except Exception as ex:
             log.exception("Error en el ciclo: %s", ex)
         if a.una_vez:
             break
         minutos = int(cfg["INTERVALO_MINUTOS"])
-        log.info("Próxima revisión en %d minutos. (Cerrá esta ventana para detener el bot)", minutos)
-        time.sleep(minutos * 60)
+        proxima = datetime.now(ARG) + timedelta(minutes=minutos)
+        olvido = mem.proximo_olvido()
+        if olvido < proxima:
+            proxima = olvido  # se despierta justo a la hora de olvidar
+        log.info("Próxima revisión a las %s. (Cerrá esta ventana para detener el bot)",
+                 proxima.strftime("%H:%M"))
+        while True:
+            falta = (proxima - datetime.now(ARG)).total_seconds()
+            if falta <= 0:
+                break
+            time.sleep(min(falta, 30))
+        try:
+            mem.olvidar_si_toca()
+        except Exception as ex:
+            log.exception("Error al borrar la memoria: %s", ex)
 
 
 if __name__ == "__main__":

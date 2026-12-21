@@ -47,7 +47,9 @@ Coolify las detecta solas del docker-compose. Completá:
   TELEGRAM_TOKEN      el token de @BotFather
   TELEGRAM_CHAT_ID    dejalo vacío la primera vez (ver paso 4)
   OLLAMA_MODELO       gemma4:e4b  (o gemma4:e2b si el server tiene poca RAM)
-Opcionales: INTERVALO_MINUTOS (10), ANTIGUEDAD_MAX_HORAS (24), MAX_NOTICIAS_POR_CICLO (30)
+Opcionales: INTERVALO_MINUTOS (10), ANTIGUEDAD_MAX_HORAS (24), MAX_NOTICIAS_POR_CICLO (30),
+  NOMBRES, HORA_OLVIDO (23:59), SOLO_NOTICIAS_DEL_DIA (si), REVISAR_CAMBIOS_MINUTOS (30),
+  MIN_PALABRAS_CAMBIO (25)  -> ver LEEME.txt
 
 
 PASO 4 - Desplegar y sacar el chat_id
@@ -67,5 +69,5 @@ Para cambiar los temas
 Editá temas.txt en GitHub (lápiz -> Commit) y en Coolify apretá Redeploy
 (o activá el auto-deploy para que se actualice solo con cada cambio).
 
-La memoria de noticias ya enviadas queda en el volumen "bot-datos", así que redesplegar
-no repite noticias.
+La memoria del día queda en el volumen "bot-datos", así que redesplegar no repite noticias.
+Se borra sola todos los días a las 23:59 (hora Argentina).

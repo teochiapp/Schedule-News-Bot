@@ -6,8 +6,18 @@ Qué hace
 Cada 10 minutos busca en Google News y Bing News todas las noticias de los temas de
 temas.txt, entra a cada nota, la resume con una IA que corre EN TU PC (Ollama + Gemma 4
 de Google) y te la manda a Telegram con título, medio, fecha, resumen y link.
-No usa ninguna API paga ni claves de IA. No repite noticias, y la IA descarta las que no son
-del tema (por ejemplo "radares de velocidad" o "brigada de bomberos").
+No usa ninguna API paga ni claves de IA.
+
+Todo gira alrededor del BRIGADIER RICARDO GABRIEL CAPPABIANCA:
+  - Solo manda noticias que lo NOMBRAN (en el título, el extracto o el texto de la nota).
+    Si una nota no tiene su nombre (recetas, pingüinos, otras noticias), se descarta.
+  - La IA además descarta homónimos (otra persona con el mismo apellido).
+  - No manda dos veces la misma nota del mismo medio (mismo link). Si OTRO medio publica
+    la misma noticia, esa sí la manda.
+  - Si una nota que ya mandó cambia (le agregan texto nuevo), la vuelve a mandar marcada
+    como "🔄 ACTUALIZADA", con un resumen de lo que se agregó.
+  - Recuerda todo lo que mandó durante el día. Todos los días a las 23:59 olvida todo y
+    arranca de cero (y desde ahí solo toma noticias publicadas ese día nuevo).
 
 
 PASO 1 - Instalar Python y Ollama (una sola vez)
@@ -64,6 +74,11 @@ MAX_NOTICIAS_POR_CICLO   tope de mensajes por vuelta (30)
 FILTRO_IA                si / no  -> descartar notas que no son del tema
 VISTA_PREVIA_LINK        si / no  -> foto de la nota en Telegram
 OLLAMA_MODELO            gemma4:e4b (mejor) o gemma4:e2b (más liviano)
+NOMBRES                  nombres que TIENE que tener la nota (Cappabianca, Capabianca, Capobianca)
+HORA_OLVIDO              a qué hora borra la memoria del día (23:59)
+SOLO_NOTICIAS_DEL_DIA    si / no  -> después de olvidar, solo noticias publicadas ese día
+REVISAR_CAMBIOS_MINUTOS  cada cuánto vuelve a abrir una nota enviada para ver si cambió (30)
+MIN_PALABRAS_CAMBIO      palabras nuevas mínimas para reenviarla como actualizada (25)
 
 Temas: editá temas.txt (una línea por tema: Etiqueta | búsqueda).
 Si un tema trae mucha basura, hacé la búsqueda más específica con comillas.
@@ -72,5 +87,6 @@ Ojo: el apellido correcto del brigadier es CAPPABIANCA (doble p). Están cargada
 las dos formas para no perder notas.
 
 Archivos que crea el bot:
-  vistos.db   memoria de noticias ya mandadas (si lo borrás, vuelve a mandar las de las últimas 24 h)
+  vistos.db   memoria del día (noticias mandadas y descartadas). Se vacía sola a las 23:59.
+              Si lo borrás a mano, vuelve a mandar las noticias de hoy.
   bot.log     registro de lo que hizo

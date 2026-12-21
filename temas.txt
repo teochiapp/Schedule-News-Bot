@@ -1,22 +1,22 @@
 # Temas a buscar. Una línea por tema:   Etiqueta | búsqueda
 # - Las comillas buscan la frase exacta.  OR = cualquiera de las opciones.
 # - Podés agregar, borrar o comentar (#) líneas sin tocar el programa.
+#
+# IMPORTANTE: busques lo que busques, el bot SOLO manda las noticias que nombran al
+# Brigadier Ricardo Gabriel Cappabianca (ver NOMBRES en config.env). Por eso las búsquedas
+# de abajo giran todas alrededor de él: buscar temas generales solo trae notas que después
+# se descartan (y hace más lento cada ciclo).
 
-Ricardo Gabriel Cappabianca      | "Cappabianca" OR "Capabianca" OR "Capobianca"
-Fuerza Aérea Argentina           | "Fuerza Aérea Argentina"
-Fuerza Aérea                     | "Fuerza Aérea"
-Base Aérea                       | "Base Aérea"
-Base Aérea Militar               | "Base Aérea Militar"
-Brigada                          | brigada militar OR "brigada aérea" OR "brigada del ejército"
-Brigada Aérea                    | "Brigada Aérea"
-Brigadier Rodolfo Etchegaray     | "Etchegaray" brigadier
-Brigadier Cappabianca            | brigadier "Cappabianca" OR brigadier "Capabianca" OR "Ricardo Capabianca" OR "Ricardo Cappabianca"
-Brigadier Aníbal Leiva           | "Aníbal Leiva" OR (brigadier Leiva)
-Argentina Aeroespacio            | Argentina aeroespacio OR Argentina aeroespacial
-Radares                          | radar OR radares (aéreo OR militar OR Fuerza Aérea OR defensa OR aeropuerto)
-F-16                             | "F-16" OR "F16"
-C-130 H / J                      | "C-130" OR "C-130H" OR "C-130J" OR "Hércules C-130"
-C-390                            | "C-390" OR "C390"
-KC-390                           | "KC-390" OR "KC390"
-Campaña Antártica                | "Campaña Antártica"
-Marambio                         | Marambio
+Brigadier Cappabianca            | "Cappabianca" OR "Capabianca" OR "Capobianca"
+Brigadier Cappabianca            | "Ricardo Cappabianca" OR "Ricardo Capabianca" OR "Ricardo Gabriel Cappabianca" OR "Ricardo Gabriel Capabianca"
+Brigadier Cappabianca            | brigadier "Cappabianca" OR brigadier "Capabianca"
+Brigadier Cappabianca            | "Fuerza Aérea" "Cappabianca" OR "Fuerza Aérea" "Capabianca"
+
+# Temas viejos (desactivados). Si los volvés a activar, igual solo pasan las notas que lo nombran.
+# Fuerza Aérea Argentina           | "Fuerza Aérea Argentina"
+# Base Aérea                       | "Base Aérea"
+# Brigada Aérea                    | "Brigada Aérea"
+# Campaña Antártica                | "Campaña Antártica"
+# Marambio                         | Marambio
+# C-130 H / J                      | "C-130" OR "C-130H" OR "C-130J" OR "Hércules C-130"
+# F-16                             | "F-16" OR "F16"
