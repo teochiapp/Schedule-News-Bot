@@ -91,6 +91,8 @@ def cargar_config():
         "REINTENTOS_NOTA": "3",
         # Cuántos segundos espera a que Ollama abra si estaba cerrado
         "ESPERA_OLLAMA_SEGUNDOS": "180",
+        # Segundos de pausa entre una búsqueda y la siguiente (evita el bloqueo 429 de Google)
+        "PAUSA_ENTRE_BUSQUEDAS": "4",
     }
     ruta = os.path.join(BASE, "config.env")
     if os.path.exists(ruta):
@@ -324,9 +326,15 @@ class Memoria:
 
 # ----------------------------------------------------------------- buscadores
 def bajar_feed(url):
-    r = requests.get(url, headers={"User-Agent": UA}, timeout=20)
-    r.raise_for_status()
-    return feedparser.parse(r.content)
+    for intento in range(3):
+        r = requests.get(url, headers={"User-Agent": UA}, timeout=20)
+        if r.status_code == 429 and intento < 2:
+            espera = 20 * (intento + 1)
+            log.info("  el buscador pide ir más despacio (429), espero %d s...", espera)
+            time.sleep(espera)
+            continue
+        r.raise_for_status()
+        return feedparser.parse(r.content)
 
 
 def buscar_google(consulta, horas):
@@ -472,6 +480,8 @@ class Resumidor:
         self.con_think = True
         self.ok = False
         self.espera_max = int(cfg.get("ESPERA_OLLAMA_SEGUNDOS", "180"))
+        self.caida = False  # True = en este ciclo Ollama no respondió: no se lo vuelve a esperar
+        self.ultimo_aviso = 0.0
 
     def _vivo(self):
         try:
@@ -482,7 +492,19 @@ class Resumidor:
     def _abrir_ollama(self):
         local = any(h in self.url for h in ("localhost", "127.0.0.1"))
         exe = shutil.which("ollama")
-        if not local or not exe:
+        if not exe and os.name == "nt":
+            for base in (os.environ.get("LOCALAPPDATA", ""), os.environ.get("ProgramFiles", "")):
+                for rel in (r"Programs\Ollama\ollama.exe", r"Ollama\ollama.exe"):
+                    p = os.path.join(base, rel)
+                    if base and os.path.exists(p):
+                        exe = p
+                        break
+                if exe:
+                    break
+        if not local:
+            return
+        if not exe:
+            log.warning("No encuentro el programa Ollama instalado en esta PC.")
             return
         log.info("Ollama no responde: intento abrirlo...")
         try:
@@ -496,9 +518,18 @@ class Resumidor:
         except Exception as ex:
             log.warning("No pude abrir Ollama: %s", ex)
 
-    def preparar(self):
-        """Espera a que Ollama esté abierto (lo abre si puede) y que el modelo esté descargado."""
+    def nuevo_ciclo(self):
+        self.caida = False
+
+    def preparar(self, esperar=True):
+        """Espera a que Ollama esté abierto (lo abre si puede) y que el modelo esté descargado.
+        Si ya falló en este ciclo, no vuelve a esperar (para no trabar el bot)."""
+        if self.caida:
+            return False
         tags = self._vivo()
+        if tags is None and not esperar:
+            self.caida = True
+            return False
         if tags is None:
             self._abrir_ollama()
             limite = time.time() + self.espera_max
@@ -509,6 +540,7 @@ class Resumidor:
             log.error("No encuentro Ollama en %s. Instalalo desde https://ollama.com/download "
                       "y dejalo abierto (aparece como una llama en la barra de tareas).", self.url)
             self.ok = False
+            self.caida = True
             return False
         nombres = {m.get("name", "") for m in tags.get("models", [])}
         buscado = self.modelo if ":" in self.modelo else self.modelo + ":latest"
@@ -532,13 +564,17 @@ class Resumidor:
 
     def mantener_cargado(self):
         """Carga el modelo y lo deja en memoria sin límite hasta que termine el ciclo."""
-        if not self.ok and not self.preparar():
+        if self._vivo() is None:
+            self.ok = False
+        if not self.ok and not self.preparar():  # acá sí espera (una sola vez por ciclo)
             return False
         try:
             requests.post(f"{self.url}/api/generate",
                           json={"model": self.modelo, "keep_alive": -1}, timeout=600)
             return True
         except Exception:
+            self.ok = False
+            self.caida = True
             return False
 
     def soltar(self):
@@ -557,7 +593,9 @@ class Resumidor:
         if self.con_think:
             body["think"] = False
         for intento in range(4):
-            if not self.ok and not self.preparar():
+            if self.caida:
+                return None
+            if not self.ok and not self.preparar(esperar=False):
                 return None
             try:
                 r = requests.post(f"{self.url}/api/chat", json=body, timeout=900)
@@ -754,7 +792,7 @@ def ciclo(cfg, mem, ia, tg):
             candidatos.append(n)
             nuevos += 1
         log.info("%-38s %3d resultados, %2d nuevos", etiqueta[:38], len(encontrados), nuevos)
-        time.sleep(1)
+        time.sleep(int(cfg["PAUSA_ENTRE_BUSQUEDAS"]))  # para que Google no bloquee (error 429)
 
     # las que nombran a Cappabianca primero (nunca quedan afuera por el tope), después las más nuevas
     candidatos.sort(key=lambda x: (x["prioridad"], x["fecha"]))
@@ -763,8 +801,15 @@ def ciclo(cfg, mem, ia, tg):
                  len(candidatos), tope)
         candidatos = candidatos[-tope:]
 
+    ia.nuevo_ciclo()
     if candidatos or ya_enviadas:
-        ia.mantener_cargado()  # el modelo queda cargado hasta resumir la última nota
+        # el modelo queda cargado hasta resumir la última nota
+        if not ia.mantener_cargado() and time.time() - ia.ultimo_aviso > 3600:
+            ia.ultimo_aviso = time.time()
+            hora = datetime.now(ARG).strftime("%d/%m/%Y %H:%M")
+            tg.enviar(f"⚠️ {hora} · No encuentro Ollama (la IA que hace los resúmenes). "
+                      "Abrilo en la PC (ícono de la llama al lado del reloj). Mientras tanto las "
+                      "notas quedan en espera y se mandan apenas vuelva.")
 
     enviadas = descartadas = en_espera = 0
     try:

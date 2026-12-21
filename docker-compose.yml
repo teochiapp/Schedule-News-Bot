@@ -6,12 +6,32 @@ services:
       - OLLAMA_KEEP_ALIVE=30m
     volumes:
       - ollama-modelos:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 20s
+
+  # Descarga el modelo de IA la primera vez (queda guardado en el volumen; después tarda segundos)
+  ollama-descarga:
+    image: ollama/ollama:latest
+    restart: "no"
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      - OLLAMA_HOST=ollama:11434
+    entrypoint: ["/bin/sh", "-c", "ollama pull ${OLLAMA_MODELO:-gemma4:e4b}"]
 
   bot:
     build: .
     restart: unless-stopped
     depends_on:
-      - ollama
+      ollama:
+        condition: service_healthy
+      ollama-descarga:
+        condition: service_completed_successfully
     environment:
       - TELEGRAM_TOKEN=${TELEGRAM_TOKEN}
       - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID}
@@ -28,6 +48,7 @@ services:
       - AVISO_SILENCIOSO=${AVISO_SILENCIOSO:-si}
       - REINTENTOS_NOTA=${REINTENTOS_NOTA:-3}
       - ESPERA_OLLAMA_SEGUNDOS=${ESPERA_OLLAMA_SEGUNDOS:-180}
+      - PAUSA_ENTRE_BUSQUEDAS=${PAUSA_ENTRE_BUSQUEDAS:-4}
       - OLLAMA_URL=http://ollama:11434
       - DATA_DIR=/data
       - TZ=America/Argentina/Buenos_Aires

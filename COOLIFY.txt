@@ -1,9 +1,12 @@
 SUBIR EL BOT A COOLIFY
 ======================
 
-Se levantan 2 contenedores con docker-compose.yml:
-  - ollama : la IA local (Gemma 4). No expone puertos a internet.
-  - bot    : busca noticias cada 10 min, resume con ollama y manda a Telegram.
+Se levantan estos contenedores con docker-compose.yml (no hay que instalar nada a mano):
+  - ollama          : la IA local (Gemma 4). Se baja sola de Docker Hub. No expone puertos.
+  - ollama-descarga : la primera vez descarga el modelo de IA y se apaga (es normal que
+                      figure como "exited"). El modelo queda guardado en un volumen.
+  - bot             : arranca cuando la IA está lista; busca noticias cada 10 min,
+                      resume con ollama y manda a Telegram.
 No necesita dominio ni puertos abiertos.
 
 

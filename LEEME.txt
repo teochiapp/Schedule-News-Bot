@@ -98,6 +98,7 @@ AVISAR_SIN_NOVEDADES     si / no  -> manda "🕒 hora · No hay noticias nuevas"
 AVISO_SILENCIOSO         si / no  -> ese aviso llega sin sonido
 REINTENTOS_NOTA          revisiones que reintenta una nota cuya página no carga (3)
 ESPERA_OLLAMA_SEGUNDOS   cuánto espera a que Ollama abra si estaba cerrado (180)
+PAUSA_ENTRE_BUSQUEDAS    segundos entre búsquedas para que Google no bloquee con error 429 (4)
 
 Temas: editá temas.txt (una línea por búsqueda: Etiqueta | búsqueda | palabras obligatorias).
 Si un tema trae mucha basura, hacé la búsqueda más específica con comillas.
