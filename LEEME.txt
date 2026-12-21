@@ -16,6 +16,8 @@ Todo gira alrededor del BRIGADIER RICARDO GABRIEL CAPPABIANCA:
     la misma noticia, esa sí la manda.
   - Si una nota que ya mandó cambia (le agregan texto nuevo), la vuelve a mandar marcada
     como "🔄 ACTUALIZADA", con un resumen de lo que se agregó.
+  - Si en una revisión no hay nada nuevo, manda "🕒 hora · No hay noticias nuevas" (así sabés
+    que sigue andando). Si tiene un error, manda un aviso ⚠️.
   - Recuerda todo lo que mandó durante el día. Todos los días a las 23:59 olvida todo y
     arranca de cero (y desde ahí solo toma noticias publicadas ese día nuevo).
 
@@ -79,6 +81,8 @@ HORA_OLVIDO              a qué hora borra la memoria del día (23:59)
 SOLO_NOTICIAS_DEL_DIA    si / no  -> después de olvidar, solo noticias publicadas ese día
 REVISAR_CAMBIOS_MINUTOS  cada cuánto vuelve a abrir una nota enviada para ver si cambió (30)
 MIN_PALABRAS_CAMBIO      palabras nuevas mínimas para reenviarla como actualizada (25)
+AVISAR_SIN_NOVEDADES     si / no  -> manda "🕒 hora · No hay noticias nuevas" si no encontró nada
+AVISO_SILENCIOSO         si / no  -> ese aviso llega sin sonido
 
 Temas: editá temas.txt (una línea por tema: Etiqueta | búsqueda).
 Si un tema trae mucha basura, hacé la búsqueda más específica con comillas.

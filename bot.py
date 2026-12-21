@@ -81,6 +81,10 @@ def cargar_config():
         "REVISAR_CAMBIOS_MINUTOS": "30",
         # Cuántas palabras nuevas tiene que tener una nota para reenviarla como actualizada
         "MIN_PALABRAS_CAMBIO": "25",
+        # Manda "no hay noticias nuevas" al final de cada revisión sin novedades
+        "AVISAR_SIN_NOVEDADES": "si",
+        # si = ese aviso llega sin sonido ni vibración (igual se ve en el chat)
+        "AVISO_SILENCIOSO": "si",
     }
     ruta = os.path.join(BASE, "config.env")
     if os.path.exists(ruta):
@@ -475,10 +479,11 @@ class Telegram:
         self.chat = cfg["TELEGRAM_CHAT_ID"]
         self.preview = si(cfg["VISTA_PREVIA_LINK"])
 
-    def enviar(self, texto):
+    def enviar(self, texto, silencioso=False):
         url = f"https://api.telegram.org/bot{self.token}/sendMessage"
         datos = {"chat_id": self.chat, "text": texto, "parse_mode": "HTML",
-                 "disable_web_page_preview": not self.preview}
+                 "disable_web_page_preview": not self.preview,
+                 "disable_notification": silencioso}
         for _ in range(5):
             r = requests.post(url, data=datos, timeout=30)
             if r.status_code == 200:
@@ -631,6 +636,9 @@ def ciclo(cfg, mem, ia, tg):
 
     log.info("Ciclo terminado: %d enviadas, %d actualizadas, %d descartadas.",
              enviadas, actualizadas, descartadas)
+    if enviadas == 0 and actualizadas == 0 and si(cfg["AVISAR_SIN_NOVEDADES"]):
+        hora = datetime.now(ARG).strftime("%d/%m/%Y %H:%M")
+        tg.enviar(f"🕒 {hora} · No hay noticias nuevas.", silencioso=si(cfg["AVISO_SILENCIOSO"]))
 
 
 def mostrar_chatid(cfg):
@@ -702,6 +710,12 @@ def main():
             ciclo(cfg, mem, ia, tg)
         except Exception as ex:
             log.exception("Error en el ciclo: %s", ex)
+            try:
+                hora = datetime.now(ARG).strftime("%d/%m/%Y %H:%M")
+                tg.enviar(f"⚠️ {hora} · El bot tuvo un error en esta revisión: "
+                          f"{html.escape(str(ex))[:300]}\nVuelve a intentar en la próxima.")
+            except Exception:
+                pass
         if a.una_vez:
             break
         minutos = int(cfg["INTERVALO_MINUTOS"])
